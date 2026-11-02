@@ -1,0 +1,64 @@
+# chiaki-lib for Orbis without CMake → build/libchiaki.a. Included by the Makefile.
+# LAN stage: remote/holepunch.c and aia*.c are replaced by src/chiaki/holepunch_stub.c (rung 06 brings PSN).
+
+CHIAKI    := third_party/chiaki-ng
+CHIAKI_TP := $(CHIAKI)/third-party
+DEPS      := build/deps/prefix
+GEN       := build/gen
+
+CHIAKI_LIB_SRCS := $(filter-out \
+	$(CHIAKI)/lib/src/aia.c $(CHIAKI)/lib/src/aia_openssl.c \
+	$(CHIAKI)/lib/src/ffmpegdecoder.c $(CHIAKI)/lib/src/pidecoder.c, \
+	$(wildcard $(CHIAKI)/lib/src/*.c)) \
+	$(CHIAKI)/lib/src/remote/rudp.c $(CHIAKI)/lib/src/remote/rudpsendbuffer.c
+
+CHIAKI_SRCS := $(CHIAKI_LIB_SRCS) \
+	$(GEN)/takion.pb.c \
+	$(CHIAKI_TP)/nanopb/pb_common.c $(CHIAKI_TP)/nanopb/pb_decode.c $(CHIAKI_TP)/nanopb/pb_encode.c \
+	$(addprefix $(CHIAKI_TP)/gf-complete/src/,gf.c gf_wgen.c gf_w4.c gf_w8.c gf_w16.c gf_w32.c gf_w64.c \
+		gf_w128.c gf_rand.c gf_general.c gf_cpu.c) \
+	$(addprefix $(CHIAKI_TP)/jerasure/src/,galois.c jerasure.c reed_sol.c cauchy.c liberation.c) \
+	$(wildcard src/chiaki/*.c)
+
+CHIAKI_OBJS := $(patsubst %.c,$(INTDIR)/chiaki/%.o,$(CHIAKI_SRCS))
+
+CHIAKI_INCS := -I$(CHIAKI)/lib/include -I$(GEN) -I$(CHIAKI_TP)/nanopb \
+	-I$(CHIAKI_TP)/jerasure/include -I$(CHIAKI_TP)/gf-complete/include \
+	-I$(CHIAKI_TP)/curl/include -I$(DEPS)/include
+
+CHIAKI_CFLAGS := $(filter-out -Wall,$(CFLAGS)) $(CHIAKI_INCS) -w -include src/chiaki/orbis_compat.h \
+	-DCHIAKI_LIB_ENABLE_MBEDTLS -DPB_C99_STATIC_ASSERT \
+	-DCHIAKI_VERSION_MAJOR=1 -DCHIAKI_VERSION_MINOR=10 -DCHIAKI_VERSION_PATCH=0 -DCHIAKI_VERSION='"1.10.0-ps4"'
+
+CHIAKI_LIBS := build/libchiaki.a $(DEPS)/lib/libmbedtls.a $(DEPS)/lib/libmbedx509.a $(DEPS)/lib/libmbedcrypto.a \
+	$(DEPS)/lib/libopus.a
+
+$(DEPS)/lib/libmbedcrypto.a $(DEPS)/lib/libopus.a: scripts/build_deps.sh cmake/orbis.cmake cmake/mbedtls_orbis_config.h
+	scripts/build_deps.sh
+
+# config.h from lib/config.h.in: Opus on, no FFmpeg / Pi decoders.
+$(GEN)/chiaki/config.h: $(CHIAKI)/lib/config.h.in chiaki.mk
+	mkdir -p $(dir $@)
+	sed -e 's/#cmakedefine01 CHIAKI_LIB_ENABLE_OPUS/#define CHIAKI_LIB_ENABLE_OPUS 1/' \
+	    -e 's/#cmakedefine01 \(CHIAKI_LIB_ENABLE_[A-Z_]*\)/#define \1 0/' $< > $@
+
+# takion.proto → takion.pb.{c,h} with chiaki-ng's nanopb generator (protoc and protobuf from a venv).
+VENV := build/venv
+$(VENV)/bin/python:
+	python3 -m venv $(VENV)
+	$(VENV)/bin/pip install -q protobuf grpcio-tools
+
+$(GEN)/takion.pb.c $(GEN)/takion.pb.h: $(CHIAKI)/lib/protobuf/takion.proto | $(VENV)/bin/python
+	mkdir -p $(GEN)
+	$(VENV)/bin/python -m grpc_tools.protoc -o $(GEN)/takion.pb -I$(CHIAKI)/lib/protobuf $<
+	cd $(GEN) && ../../$(VENV)/bin/python ../../$(CHIAKI_TP)/nanopb/generator/nanopb_generator.py takion.pb
+
+$(CHIAKI_OBJS): $(GEN)/chiaki/config.h $(GEN)/takion.pb.h $(DEPS)/lib/libmbedcrypto.a $(DEPS)/lib/libopus.a
+
+$(INTDIR)/chiaki/%.o: %.c chiaki.mk src/chiaki/orbis_compat.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CHIAKI_CFLAGS) -c $< -o $@
+
+build/libchiaki.a: $(CHIAKI_OBJS)
+	rm -f $@
+	$(LLVM_BIN)/llvm-ar rcs $@ $^

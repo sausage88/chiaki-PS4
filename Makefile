@@ -3,7 +3,7 @@
 #   make upload        → GoldHEN FTP → /data/pkg/ChiakiPS4.pkg
 #   make fetch-log     → _boot_latest.log (from /data/chiakips4/boot.log)
 
-VERSION    := 00.01
+VERSION    := 01.05
 TITLE      := chiaki PS4
 TITLE_ID   := CHKI00001
 CONTENT_ID := IV0000-CHKI00001_00-CHIAKIPS40000000
@@ -41,7 +41,7 @@ CFLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -std=
 LDFLAGS := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
 	$(TOOLCHAIN)/lib/crt1.o -L$(TOOLCHAIN)/lib \
 	-lSDL2 -lScePad -lSceUserService -lSceSysmodule -lSceVideoOut -lSceAudioOut \
-	-lSceNet -lSceSystemService -lkernel -lc -lc++ -lpthread -lm
+	-lSceNet -lSceNetCtl -lSceRandom -lSceSystemService -lkernel -lc -lc++ -lpthread -lm
 
 SRCS := $(wildcard src/*.c)
 OBJS := $(patsubst src/%.c,$(INTDIR)/%.o,$(SRCS))
@@ -49,14 +49,18 @@ LIBMODULES := sce_module/libc.prx sce_module/libSceFios2.prx
 
 all: $(PKG_NAME)
 
+include chiaki.mk
+
 $(INTDIR):
 	mkdir -p $@
 
 $(INTDIR)/%.o: src/%.c Makefile | $(INTDIR)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(CHIAKI_INCS) -DCHIAKI_LIB_ENABLE_MBEDTLS -c $< -o $@
 
-eboot.bin: $(OBJS)
-	$(LD) $(OBJS) -o $(INTDIR)/eboot.elf $(LDFLAGS)
+$(OBJS): $(GEN)/chiaki/config.h $(GEN)/takion.pb.h
+
+eboot.bin: $(OBJS) $(CHIAKI_LIBS)
+	$(LD) $(OBJS) $(CHIAKI_LIBS) -o $(INTDIR)/eboot.elf $(LDFLAGS)
 	$(CDIRBIN)/$(FSELF) -in=$(INTDIR)/eboot.elf -out=$(INTDIR)/eboot.oelf --eboot eboot.bin --paid 0x3800000000000011
 
 sce_sys/about/right.sprx sce_module/%.prx:

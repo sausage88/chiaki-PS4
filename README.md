@@ -13,8 +13,9 @@ brew `llvm` + `lld`.
 
 ```bash
 git submodule update --init third_party/chiaki-ng
-git -C third_party/chiaki-ng submodule update --init third-party/nanopb third-party/jerasure third-party/gf-complete
-make -j$(sysctl -n hw.ncpu)    # → ChiakiPS4.pkg
+git submodule update --init third_party/mbedtls third_party/opus
+git -C third_party/chiaki-ng submodule update --init third-party/nanopb third-party/jerasure third-party/gf-complete third-party/curl
+make -j$(sysctl -n hw.ncpu)    # → ChiakiPS4.pkg (first run also builds mbedtls/opus and the nanopb venv)
 make upload                     # GoldHEN FTP → /data/pkg/ChiakiPS4.pkg
 make fetch-log                  # /data/chiakips4/boot.log → _boot_latest.log
 ```

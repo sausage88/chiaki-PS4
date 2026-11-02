@@ -1,32 +1,38 @@
-// chiakiPs4 — rung 0.01: the eboot boots, shows a screen and finds PlayStation hosts on the LAN.
-// Discovery is sent by hand (the packet chiaki-ng's lib/src/discovery.c sends) so the rung does not
-// depend on chiaki-lib building yet. Log: /data/chiakips4/boot.log (fetch with `make fetch-log`).
+// chiakiPs4 — rung 01.01: chiaki-lib runs on Orbis. chiaki_lib_init, an ECDH key through mbedtls
+// (entropy from libSceRandom) and LAN discovery through chiaki_discovery_*. Log: /data/chiakips4/boot.log.
 #include <arpa/inet.h>
-#include <errno.h>
 #include <netinet/in.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <unistd.h>
+#include <signal.h>
+#include <stdint.h>
+
+#include <galois.h>
+
+#include "chiaki/orbis_compat.h"
 
 #include <SDL2/SDL.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/libkernel.h>
 
+#include <chiaki/common.h>
+#include <chiaki/discovery.h>
+#include <chiaki/ecdh.h>
+#include <chiaki/fec.h>
+#include <chiaki/log.h>
+#include <chiaki/random.h>
+#include <chiaki/thread.h>
+
 #define LOG_DIR  "/data/chiakips4"
 #define LOG_PATH LOG_DIR "/boot.log"
-
-// lib/include/chiaki/discovery.h
-#define DISCOVERY_PORT_PS4 987
-#define DISCOVERY_PORT_PS5 9302
-#define DISCOVERY_VER_PS4  "00020020"
-#define DISCOVERY_VER_PS5  "00030010"
 
 #define MAX_HOSTS 8
 
 static FILE *g_log;
+static ChiakiLog g_chiaki_log;
 
 static void logf_(const char *fmt, ...)
 {
@@ -43,104 +49,157 @@ static void logf_(const char *fmt, ...)
 	}
 }
 
+static void chiaki_log_cb(ChiakiLogLevel level, const char *msg, void *user)
+{
+	(void)user;
+	logf_("[lib %c] %s", chiaki_log_level_char(level), msg);
+}
+
 typedef struct
 {
-	char addr[INET_ADDRSTRLEN];
+	char addr[64];
 	char name[64];
 	char type[16];
-	char status[32];
+	char state[16];
 } Host;
 
+static ChiakiMutex g_hosts_mutex;
 static Host g_hosts[MAX_HOSTS];
 static int g_host_count;
 
-static void header_value(const char *buf, const char *key, char *out, size_t out_size)
+static void discovery_cb(ChiakiDiscoveryHost *dh, void *user)
 {
-	out[0] = '\0';
-	const char *p = strstr(buf, key);
-	if(!p)
+	(void)user;
+	if(!dh->host_addr)
 		return;
-	p += strlen(key);
-	if(*p == ':')
-		p++;
-	size_t n = 0;
-	while(p[n] && p[n] != '\r' && p[n] != '\n' && n + 1 < out_size)
-		n++;
-	memcpy(out, p, n);
-	out[n] = '\0';
+	chiaki_mutex_lock(&g_hosts_mutex);
+	int known = 0;
+	for(int i = 0; i < g_host_count; i++)
+		known |= !strcmp(g_hosts[i].addr, dh->host_addr);
+	if(!known && g_host_count < MAX_HOSTS)
+	{
+		Host *h = &g_hosts[g_host_count++];
+		snprintf(h->addr, sizeof(h->addr), "%s", dh->host_addr);
+		snprintf(h->name, sizeof(h->name), "%s", dh->host_name ? dh->host_name : "?");
+		snprintf(h->type, sizeof(h->type), "%s", dh->host_type ? dh->host_type : "?");
+		snprintf(h->state, sizeof(h->state), "%s", chiaki_discovery_host_state_string(dh->state));
+		logf_("discovery: %s %s \"%s\" %s fw=%s", h->type, h->addr, h->name, h->state,
+			dh->system_version ? dh->system_version : "?");
+	}
+	chiaki_mutex_unlock(&g_hosts_mutex);
 }
 
-// Broadcasts SRCH on both PS4 and PS5 ports and collects answers for timeout_ms.
-static void discover(int timeout_ms)
+static void send_srch(ChiakiDiscovery *disc)
 {
-	int fd = socket(AF_INET, SOCK_DGRAM, 0);
-	if(fd < 0)
-	{
-		logf_("discovery: socket failed errno=%d", errno);
-		return;
-	}
-	int one = 1;
-	if(setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one)) < 0)
-		logf_("discovery: SO_BROADCAST failed errno=%d", errno);
-	struct timeval tv = { 0, 200 * 1000 };
-	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
-	struct sockaddr_in local = { 0 };
-	local.sin_family = AF_INET;
-	local.sin_addr.s_addr = htonl(INADDR_ANY);
-	if(bind(fd, (struct sockaddr *)&local, sizeof(local)) < 0)
-		logf_("discovery: bind failed errno=%d", errno);
-
-	const struct { int port; const char *ver; } targets[] = {
-		{ DISCOVERY_PORT_PS5, DISCOVERY_VER_PS5 },
-		{ DISCOVERY_PORT_PS4, DISCOVERY_VER_PS4 },
+	const struct { uint16_t port; const char *ver; } targets[] = {
+		{ CHIAKI_DISCOVERY_PORT_PS5, CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5 },
+		{ CHIAKI_DISCOVERY_PORT_PS4, CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS4 },
 	};
 	for(size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
 	{
-		char pkt[128];
-		int n = snprintf(pkt, sizeof(pkt), "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:%s\n", targets[i].ver);
+		ChiakiDiscoveryPacket pkt = { 0 };
+		pkt.cmd = CHIAKI_DISCOVERY_CMD_SRCH;
+		pkt.protocol_version = (char *)targets[i].ver;
 		struct sockaddr_in dst = { 0 };
 		dst.sin_family = AF_INET;
 		dst.sin_port = htons(targets[i].port);
 		dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-		if(sendto(fd, pkt, n, 0, (struct sockaddr *)&dst, sizeof(dst)) < 0)
-			logf_("discovery: sendto :%d failed errno=%d", targets[i].port, errno);
+		ChiakiErrorCode err = chiaki_discovery_send(disc, &pkt, (struct sockaddr *)&dst, sizeof(dst));
+		if(err != CHIAKI_ERR_SUCCESS)
+			logf_("discovery: send :%u failed: %s", targets[i].port, chiaki_error_string(err));
 	}
+}
 
-	uint32_t t0 = SDL_GetTicks();
-	while((int)(SDL_GetTicks() - t0) < timeout_ms)
+// The ECDH key pair the session handshake uses; exercises mbedtls ctr_drbg + our entropy source.
+static void ecdh_selftest(void)
+{
+	ChiakiECDH ecdh;
+	ChiakiErrorCode err = chiaki_ecdh_init(&ecdh);
+	if(err != CHIAKI_ERR_SUCCESS)
 	{
-		char buf[1024];
-		struct sockaddr_in from;
-		socklen_t from_len = sizeof(from);
-		ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&from, &from_len);
-		if(n <= 0)
-			continue;
-		buf[n] = '\0';
-		if(strncmp(buf, "HTTP/1.1", 8) != 0)
-			continue; // our own SRCH echoed back by the broadcast
-		Host h;
-		inet_ntop(AF_INET, &from.sin_addr, h.addr, sizeof(h.addr));
-		header_value(buf, "host-name", h.name, sizeof(h.name));
-		header_value(buf, "host-type", h.type, sizeof(h.type));
-		snprintf(h.status, sizeof(h.status), "%.*s", (int)strcspn(buf + 9, "\r\n"), buf + 9);
-		int dup = 0;
-		for(int i = 0; i < g_host_count; i++)
-			dup |= !strcmp(g_hosts[i].addr, h.addr);
-		if(dup || g_host_count >= MAX_HOSTS)
-			continue;
-		g_hosts[g_host_count++] = h;
-		logf_("discovery: %s %s \"%s\" (%s)", h.type, h.addr, h.name, h.status);
+		logf_("ecdh: init failed: %s", chiaki_error_string(err));
+		return;
 	}
-	close(fd);
-	logf_("discovery: %d host(s)", g_host_count);
+	uint8_t handshake_key[16] = { 0 };
+	uint8_t pub[128], sig[32];
+	size_t pub_size = sizeof(pub), sig_size = sizeof(sig);
+	err = chiaki_ecdh_get_local_pub_key(&ecdh, pub, &pub_size, handshake_key, sig, &sig_size);
+	if(err == CHIAKI_ERR_SUCCESS)
+		logf_("ecdh: ok, pub %zu bytes %02x%02x%02x%02x.., sig %zu bytes", pub_size, pub[0], pub[1], pub[2], pub[3], sig_size);
+	else
+		logf_("ecdh: pub key failed: %s", chiaki_error_string(err));
+	chiaki_ecdh_fini(&ecdh);
+}
+
+int main(void);
+
+// Fatal signals: log the signal, the fault address and rip (FreeBSD ucontext: mc_rip is qword 22),
+// with &main so the rip resolves against build/eboot.elf (llvm-nm). Then let the default kill us.
+static void crash_handler(int sig, siginfo_t *info, void *ctx)
+{
+	uintptr_t rip = ctx ? (uintptr_t)((uint64_t *)ctx)[22] : 0;
+	logf_("CRASH sig=%d addr=%p rip=%p main=%p", sig, info ? info->si_addr : NULL, (void *)rip, (void *)&main);
+	signal(sig, SIG_DFL);
+	raise(sig);
+}
+
+static void install_crash_handler(void)
+{
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.__sa_handler.__sa_sigaction = crash_handler; // OpenOrbis signal.h: the sa_sigaction macro names a missing member
+	sa.sa_flags = SA_SIGINFO;
+	sigaction(SIGSEGV, &sa, NULL);
+	sigaction(SIGBUS, &sa, NULL);
+	sigaction(SIGILL, &sa, NULL);
+	sigaction(SIGFPE, &sa, NULL);
+	sigaction(SIGABRT, &sa, NULL);
+}
+
+int sceRandomGetRandomNumber(void *buf, size_t size);
+
+// 01.02: chiaki_lib_init never returned in 01.01; take its steps one at a time.
+static void lib_init_steps(void)
+{
+	uint8_t rnd[16] = { 0 };
+	logf_("step: sceRandomGetRandomNumber");
+	int r = sceRandomGetRandomNumber(rnd, sizeof(rnd));
+	logf_("step: sceRandomGetRandomNumber = %#x, %02x%02x%02x%02x..", r, rnd[0], rnd[1], rnd[2], rnd[3]);
+	logf_("step: chiaki_random_bytes_crypt");
+	ChiakiErrorCode err = chiaki_random_bytes_crypt(rnd, sizeof(rnd));
+	logf_("step: chiaki_random_bytes_crypt = %s, %02x%02x%02x%02x..", chiaki_error_string(err), rnd[0], rnd[1], rnd[2], rnd[3]);
+	logf_("step: galois_init_default_field(%d)", CHIAKI_FEC_WORDSIZE);
+	int g = galois_init_default_field(CHIAKI_FEC_WORDSIZE);
+	logf_("step: galois_init_default_field = %d", g);
 }
 
 int main(void)
 {
 	mkdir(LOG_DIR, 0777);
 	g_log = fopen(LOG_PATH, "w");
-	logf_("chiakiPs4 " CHIAKIPS4_VERSION " boot");
+	logf_("chiakiPs4 " CHIAKIPS4_VERSION " boot, main=%p", (void *)&main);
+	install_crash_handler();
+	// 01.03: libSceRandom is not loaded by default; calling it unloaded hung 01.02 with no signal.
+	// mbedtls' entropy (src/chiaki/entropy_orbis.c) needs it.
+	logf_("sysmodule RANDOM: %#x", sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM));
+
+	chiaki_log_init(&g_chiaki_log, CHIAKI_LOG_ALL & ~CHIAKI_LOG_VERBOSE, chiaki_log_cb, NULL);
+	lib_init_steps();
+	ChiakiErrorCode err = chiaki_lib_init();
+	logf_("chiaki_lib_init: %s", chiaki_error_string(err));
+	ecdh_selftest();
+	{
+		struct ifaddrs *ifa;
+		char a[INET_ADDRSTRLEN] = "?", b[INET_ADDRSTRLEN] = "?";
+		if(chiakips4_getifaddrs(&ifa) == 0)
+		{
+			inet_ntop(AF_INET, &((struct sockaddr_in *)ifa->ifa_addr)->sin_addr, a, sizeof(a));
+			inet_ntop(AF_INET, &((struct sockaddr_in *)ifa->ifa_broadaddr)->sin_addr, b, sizeof(b));
+			chiakips4_freeifaddrs(ifa);
+		}
+		logf_("netctl: ip %s, broadcast %s", a, b);
+	}
+	chiaki_mutex_init(&g_hosts_mutex, false);
 
 	if(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) < 0)
 	{
@@ -156,35 +215,54 @@ int main(void)
 		if(SDL_IsGameController(i))
 			SDL_GameControllerOpen(i);
 
-	discover(2000);
+	ChiakiDiscovery disc;
+	ChiakiDiscoveryThread disc_thread;
+	int disc_ok = 0;
+	err = chiaki_discovery_init(&disc, &g_chiaki_log, AF_INET);
+	if(err == CHIAKI_ERR_SUCCESS)
+		err = chiaki_discovery_thread_start(&disc_thread, &disc, discovery_cb, NULL);
+	if(err == CHIAKI_ERR_SUCCESS)
+	{
+		disc_ok = 1;
+		send_srch(&disc);
+	}
+	else
+		logf_("discovery: start failed: %s", chiaki_error_string(err));
 
-	// Screen: dark blue = nothing found, green = a PS5 answered, yellow = only PS4s. Cross rescans.
+	// Screen: dark blue = nothing found, green = a PS5 answered, yellow = only PS4s, red = chiaki-lib
+	// failed. Cross rescans.
 	for(;;)
 	{
 		SDL_Event ev;
 		while(SDL_PollEvent(&ev))
 		{
-			if(ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_A)
+			if(disc_ok && ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_A)
 			{
+				chiaki_mutex_lock(&g_hosts_mutex);
 				g_host_count = 0;
-				discover(2000);
+				chiaki_mutex_unlock(&g_hosts_mutex);
+				send_srch(&disc);
 			}
 		}
-		int ps5 = 0;
-		for(int i = 0; i < g_host_count; i++)
+		chiaki_mutex_lock(&g_hosts_mutex);
+		int count = g_host_count, ps5 = 0;
+		for(int i = 0; i < count; i++)
 			ps5 |= !strcmp(g_hosts[i].type, "PS5");
+		chiaki_mutex_unlock(&g_hosts_mutex);
 		if(ren)
 		{
-			if(ps5)
+			if(!disc_ok)
+				SDL_SetRenderDrawColor(ren, 0x90, 0x10, 0x10, 0xff);
+			else if(ps5)
 				SDL_SetRenderDrawColor(ren, 0x10, 0x80, 0x30, 0xff);
-			else if(g_host_count)
+			else if(count)
 				SDL_SetRenderDrawColor(ren, 0xa0, 0x90, 0x10, 0xff);
 			else
 				SDL_SetRenderDrawColor(ren, 0x10, 0x18, 0x40, 0xff);
 			SDL_RenderClear(ren);
 			// one white bar per host found
 			SDL_SetRenderDrawColor(ren, 0xff, 0xff, 0xff, 0xff);
-			for(int i = 0; i < g_host_count; i++)
+			for(int i = 0; i < count; i++)
 			{
 				SDL_Rect r = { 160, 160 + i * 90, 600, 60 };
 				SDL_RenderFillRect(ren, &r);
