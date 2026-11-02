@@ -1,0 +1,98 @@
+# chiakiPs4 — chiaki-ng Remote Play client for PS4 (OpenOrbis). One PKG per rung: bump VERSION.
+#   make -j            → ChiakiPS4.pkg
+#   make upload        → GoldHEN FTP → /data/pkg/ChiakiPS4.pkg
+#   make fetch-log     → _boot_latest.log (from /data/chiakips4/boot.log)
+
+VERSION    := 00.01
+TITLE      := chiaki PS4
+TITLE_ID   := CHKI00001
+CONTENT_ID := IV0000-CHKI00001_00-CHIAKIPS40000000
+PKG_NAME   := ChiakiPS4.pkg
+
+OO_PS4_TOOLCHAIN ?= $(HOME)/OpenOrbis/PS4Toolchain
+export OO_PS4_TOOLCHAIN
+TOOLCHAIN := $(OO_PS4_TOOLCHAIN)
+
+HOST := $(shell uname -s | tr A-Z a-z)
+ifeq ($(HOST),darwin)
+  # OpenOrbis ships x86_64 Mach-O tools (Rosetta 2 on Apple Silicon); brew llvm + lld for the compiler.
+  CDIR  := macos
+  FSELF := create-fself-macos
+  LLVM_BIN ?= $(firstword $(wildcard /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin))
+  LLD_BIN  ?= $(firstword $(wildcard /opt/homebrew/opt/lld/bin /usr/local/opt/lld/bin) $(LLVM_BIN))
+else
+  CDIR  := linux
+  FSELF := create-fself
+endif
+ifneq ($(LLVM_BIN),)
+  CC := $(LLVM_BIN)/clang
+  LD := $(LLD_BIN)/ld.lld
+else
+  CC := clang
+  LD := ld.lld
+endif
+CDIRBIN := $(TOOLCHAIN)/bin/$(CDIR)
+INTDIR  := build
+
+CFLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -std=gnu11 \
+	-isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include -Isrc \
+	-D__PS4__ -D__ORBIS__ -DCHIAKIPS4_VERSION='"$(VERSION)"'
+
+LDFLAGS := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
+	$(TOOLCHAIN)/lib/crt1.o -L$(TOOLCHAIN)/lib \
+	-lSDL2 -lScePad -lSceUserService -lSceSysmodule -lSceVideoOut -lSceAudioOut \
+	-lSceNet -lSceSystemService -lkernel -lc -lc++ -lpthread -lm
+
+SRCS := $(wildcard src/*.c)
+OBJS := $(patsubst src/%.c,$(INTDIR)/%.o,$(SRCS))
+LIBMODULES := sce_module/libc.prx sce_module/libSceFios2.prx
+
+all: $(PKG_NAME)
+
+$(INTDIR):
+	mkdir -p $@
+
+$(INTDIR)/%.o: src/%.c Makefile | $(INTDIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+eboot.bin: $(OBJS)
+	$(LD) $(OBJS) -o $(INTDIR)/eboot.elf $(LDFLAGS)
+	$(CDIRBIN)/$(FSELF) -in=$(INTDIR)/eboot.elf -out=$(INTDIR)/eboot.oelf --eboot eboot.bin --paid 0x3800000000000011
+
+sce_sys/about/right.sprx sce_module/%.prx:
+	mkdir -p $(dir $@)
+	cp -f $(TOOLCHAIN)/samples/hello_world/$@ $@
+
+sce_sys/param.sfo: Makefile
+	$(CDIRBIN)/PkgTool.Core sfo_new $@
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gd'
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(CONTENT_ID)'
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value '$(TITLE)'
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(TITLE_ID)'
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'
+
+PKG_FILES := eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx $(LIBMODULES)
+
+pkg.gp4: $(PKG_FILES)
+	$(CDIRBIN)/create-gp4 -out $@ --content-id=$(CONTENT_ID) --files "$(PKG_FILES)"
+
+$(PKG_NAME): pkg.gp4
+	$(CDIRBIN)/PkgTool.Core pkg_build $< .
+	cp -f $(CONTENT_ID).pkg $@
+	@echo "Built $@ — $(TITLE) $(VERSION)"
+
+upload: $(PKG_NAME)
+	scripts/upload.sh $(PKG_NAME)
+
+fetch-log:
+	scripts/fetch_log.sh
+
+clean:
+	rm -rf $(INTDIR) eboot.bin pkg.gp4 $(CONTENT_ID).pkg $(PKG_NAME) sce_sys/param.sfo sce_sys/about sce_module
+
+.PHONY: all upload fetch-log clean

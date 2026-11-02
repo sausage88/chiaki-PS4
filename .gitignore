@@ -1,0 +1,9 @@
+build/
+eboot.bin
+pkg.gp4
+*.pkg
+sce_sys/param.sfo
+sce_sys/about/
+sce_module/
+local.env
+_boot_latest.log
