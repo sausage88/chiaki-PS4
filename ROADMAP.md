@@ -5,9 +5,11 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
 
 ## Where it stands
 
-- **00.01** (built, not yet run on the console): the eboot boots, shows an SDL2 screen and broadcasts the
+- **00.01 verified** (2026-11-03): the eboot boots, shows an SDL2 screen and broadcasts the
   discovery `SRCH` on 9302 (PS5) and 987 (PS4). The answers go to `/data/chiakips4/boot.log`. The screen
-  turns green when a PS5 answers. Cross rescans.
+  turns green when a PS5 answers. Cross rescans. Log: `PS5 192.168.1.52 "PS5-373" (200 Ok)`. The PS4 also
+  answers itself (`PS4 192.168.1.100 "PS4-696"`): its own Remote Play service hears the broadcast. Filter
+  out our own address in the host list.
 
 ## Rungs
 
