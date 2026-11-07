@@ -36,6 +36,8 @@
 #include "audio.h"
 #include "web.h"
 #include "menu.h"
+#include "remote.h"
+#include "psn.h"
 
 #define LOG_DIR  "/data/chiakips4"
 #define LOG_PATH LOG_DIR "/boot.log"
@@ -52,10 +54,12 @@ void logf_(const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(line, sizeof(line), fmt, ap);
 	va_end(ap);
+	// 06.14: seconds since boot on every line (where a silent death happens, and how long steps take)
+	uint64_t t = sceKernelGetProcessTime();
 	printf("[chiakips4] %s\n", line);
 	if(g_log)
 	{
-		fprintf(g_log, "%s\n", line);
+		fprintf(g_log, "%4u.%03u %s\n", (unsigned)(t / 1000000), (unsigned)(t / 1000 % 1000), line);
 		fflush(g_log);
 	}
 }
@@ -276,6 +280,9 @@ int main(void)
 	audio_init(); // 04.01
 	// 06.02: the screens: the HL2 port's GamepadUI-style painter, fonts shipped in the PKG
 	bool menu_ok = menu_init("/app0");
+	// 06.11: the PS5s of the signed-in PSN account, for Remote Play over the internet
+	remote_init(&g_chiaki_log);
+	remote_refresh();
 
 	ChiakiDiscovery disc;
 	ChiakiDiscoveryThread disc_thread;
@@ -292,7 +299,8 @@ int main(void)
 		logf_("discovery: start failed: %s", chiaki_error_string(err));
 
 	// 06.02: no connecting on our own any more: the menu lists the consoles and the user picks one.
-	enum { APP_MENU, APP_LINK, APP_WAKE, APP_CONNECT, APP_STREAM } app = APP_MENU;
+	enum { APP_MENU, APP_LINK, APP_SIGNIN, APP_WAKE, APP_REMOTE, APP_CONNECT, APP_STREAM } app = APP_MENU;
+	bool psn_ready = psn_remote_ready(); // 06.13: a sign-in with a device id: play over the internet
 	int sel = 0;
 	Host target;               // the console being linked / woken / connected
 	memset(&target, 0, sizeof(target));
@@ -344,8 +352,35 @@ int main(void)
 		for(int i = 0; i < count; i++)
 			for(int k = 0; k < nlinked_cache; k++)
 				is_linked[i] |= !strcmp(linked_cache[k].addr, hosts[i].addr);
-		if(sel >= count)
-			sel = count ? count - 1 : 0;
+		// 06.11: PSN's PS5s: one on this network too gets □ (over the internet); the others are listed after
+		// the LAN ones (✕ connects over the internet). Matched by name (the discovery name is the PSN one).
+		RemoteDevice rdev[REMOTE_MAX_DEVICES];
+		int nrdev = remote_devices(rdev, REMOTE_MAX_DEVICES);
+		int lan_psn[MAX_HOSTS];
+		RemoteDevice ronly[REMOTE_MAX_DEVICES];
+		int nronly = 0;
+		for(int i = 0; i < count; i++)
+		{
+			lan_psn[i] = -1;
+			for(int k = 0; k < nrdev; k++)
+				if(!strcmp(rdev[k].name, hosts[i].name))
+					lan_psn[i] = k;
+		}
+		for(int k = 0; k < nrdev; k++)
+		{
+			bool on_lan = false;
+			for(int i = 0; i < count; i++)
+				on_lan |= lan_psn[i] == k;
+			if(!on_lan && count + nronly < MENU_MAX_CONSOLES)
+				ronly[nronly++] = rdev[k];
+		}
+		int total = count + nronly;
+		if(sel >= total)
+			sel = total ? total - 1 : 0;
+		const RemoteDevice *go_remote = NULL; // set by ✕ / □ below
+		bool go_signin = false;
+		if(frame % 30 == 0)
+			psn_ready = psn_remote_ready();
 		const Host *now_target = NULL; // the target's latest answer
 		for(int i = 0; i < count; i++)
 			if(!strcmp(hosts[i].addr, target.addr))
@@ -356,7 +391,7 @@ int main(void)
 			case APP_MENU:
 				if((pressed & INPUT_UP) && sel > 0)
 					sel--;
-				if((pressed & INPUT_DOWN) && sel + 1 < count)
+				if((pressed & INPUT_DOWN) && sel + 1 < total)
 					sel++;
 				if(pressed & INPUT_TRIANGLE)
 				{
@@ -365,15 +400,41 @@ int main(void)
 					chiaki_mutex_unlock(&g_hosts_mutex);
 					send_srch(&disc);
 					last_srch = now;
+					remote_refresh();
 				}
-				if((pressed & INPUT_CROSS) && count)
+				// 06.13: without a sign-in that has a device id, □ / ✕ over the internet signs in first
+				if((pressed & INPUT_CROSS) && sel >= count && sel < total)
+					go_remote = &ronly[sel - count];
+				else if((pressed & INPUT_SQUARE) && sel < count && (lan_psn[sel] >= 0 || !psn_ready))
+					go_remote = lan_psn[sel] >= 0 ? &rdev[lan_psn[sel]] : NULL, go_signin = !psn_ready;
+				if(go_remote && !psn_ready)
+					go_remote = NULL, go_signin = true;
+				if(go_signin)
+				{
+					notice_head[0] = notice_line[0] = '\0';
+					web_start(true);
+					linked_at = 0;
+					app = APP_SIGNIN;
+				}
+				else if(go_remote)
+				{
+					notice_head[0] = notice_line[0] = '\0';
+					memset(&target, 0, sizeof(target));
+					snprintf(target.name, sizeof(target.name), "%s", go_remote->name);
+					snprintf(target.type, sizeof(target.type), "PS5");
+					if(remote_connect(go_remote))
+						app = APP_REMOTE;
+					else
+						snprintf(notice_head, sizeof(notice_head), "Busy, try again in a moment");
+				}
+				else if((pressed & INPUT_CROSS) && sel < count)
 				{
 					target = hosts[sel];
 					notice_head[0] = notice_line[0] = '\0';
 					if(!is_linked[sel])
 					{
 						regist_reset();
-						web_start(); // 06.07: the phone page, only while linking
+						web_start(false); // 06.07: the phone page, only while linking
 						linked_at = 0;
 						app = APP_LINK;
 					}
@@ -411,6 +472,7 @@ int main(void)
 					}
 					linked_at = 0;
 					web_stop();
+					remote_refresh(); // 06.11: the sign-in may be new: its PS5s
 					app = APP_MENU;
 				}
 				break;
@@ -430,12 +492,60 @@ int main(void)
 				if(pressed & INPUT_CIRCLE)
 					app = APP_MENU;
 				break;
+			case APP_SIGNIN: // 06.13: like APP_LINK, the phone page signs in to PSN only
+				if(!linked_at && frame % 30 == 0 && psn_remote_ready())
+					linked_at = now;
+				if((linked_at && now - linked_at > 3000000) || (pressed & INPUT_CIRCLE))
+				{
+					if(linked_at)
+					{
+						snprintf(notice_head, sizeof(notice_head), "Signed in to PSN");
+						snprintf(notice_line, sizeof(notice_line), "Your PS5s can be played over the internet now");
+						psn_ready = true;
+					}
+					linked_at = 0;
+					web_stop();
+					remote_refresh();
+					app = APP_MENU;
+				}
+				break;
+			case APP_REMOTE: // 06.11: remote.c punches the hole on its thread
+			{
+				RemoteState rs = remote_state();
+				if(pressed & INPUT_CIRCLE)
+				{
+					remote_cancel();
+					app = APP_MENU;
+				}
+				else if(rs == REMOTE_READY)
+				{
+					// 06.14: every chiaki log line (verbose too) until the PSN session is up: it died silently in 06.13
+					g_chiaki_log.level_mask = CHIAKI_LOG_ALL;
+					char acc[32] = "";
+					ChiakiHolepunchSession hp = remote_take_session();
+					psn_account_id(acc, sizeof(acc));
+					stream_start_psn(&g_chiaki_log, hp, acc);
+					app = APP_CONNECT;
+				}
+				else if(rs == REMOTE_FAILED || rs == REMOTE_IDLE)
+				{
+					snprintf(notice_head, sizeof(notice_head), "Could not connect to %s", target.name);
+					snprintf(notice_line, sizeof(notice_line), "%s", rs == REMOTE_FAILED ? remote_error() : "Cancelled");
+					app = APP_MENU;
+				}
+				break;
+			}
 			case APP_CONNECT:
 			case APP_STREAM:
 			{
 				StreamState ss = stream_state();
+				if(app == APP_CONNECT && frame % 60 == 0)
+					logf_("connect: waiting, stream state %d", (int)ss);
 				if(ss == STREAM_CONNECTED && app == APP_CONNECT)
+				{
 					app = APP_STREAM;
+					g_chiaki_log.level_mask = CHIAKI_LOG_ALL & ~CHIAKI_LOG_VERBOSE;
+				}
 				// Circle cancels while connecting; a game is left with the PS button (the app closes) or when the
 				// host ends the session. 06.09: no L3 + R3 chord: games use it.
 				bool leave = app == APP_CONNECT && (pressed & INPUT_CIRCLE);
@@ -448,6 +558,7 @@ int main(void)
 					}
 					logf_("menu: leave %s (%s)", target.name, leave ? "user" : stream_quit_reason());
 					stream_stop();
+					g_chiaki_log.level_mask = CHIAKI_LOG_ALL & ~CHIAKI_LOG_VERBOSE;
 					app = APP_MENU;
 				}
 				break;
@@ -488,11 +599,19 @@ int main(void)
 					!strcmp(hosts[i].state, "ready") ? "On" : !strcmp(hosts[i].state, "standby") ? "Rest mode" : hosts[i].state,
 					is_linked[i] ? "Linked" : "Not linked");
 			}
+			for(int k = 0; k < nronly && model.n < MENU_MAX_CONSOLES; k++)
+			{
+				MenuConsole *mc = &model.console[model.n++];
+				snprintf(mc->name, sizeof(mc->name), "%s", ronly[k].name);
+				snprintf(mc->line, sizeof(mc->line), "PS5  /  Over the internet%s", ronly[k].enabled ? "" : "  /  Remote Play off");
+			}
 			for(int k = 0; k < nlinked_cache && model.nmissing < MENU_MAX_CONSOLES; k++)
 			{
 				bool seen = false;
 				for(int i = 0; i < count; i++)
 					seen |= !strcmp(hosts[i].addr, linked_cache[k].addr);
+				for(int r = 0; r < nronly; r++)
+					seen |= !strcmp(ronly[r].name, linked_cache[k].name); // listed: over the internet
 				if(!seen)
 				{
 					MenuConsole *mc = &model.missing[model.nmissing++];
@@ -500,9 +619,15 @@ int main(void)
 					snprintf(mc->line, sizeof(mc->line), "linked, not on this network (%s)", linked_cache[k].addr);
 				}
 			}
-			if(count)
+			if(sel < count)
 				snprintf(model.cross, sizeof(model.cross), "%s", !is_linked[sel] ? "Link"
 					: !strcmp(hosts[sel].state, "ready") ? "Connect" : "Wake up and connect");
+			else if(sel < total)
+				snprintf(model.cross, sizeof(model.cross), "%s", psn_ready ? "Connect over the internet" : "Sign in to PSN");
+			if(sel < count && !psn_ready)
+				snprintf(model.square, sizeof(model.square), "Set up internet play");
+			else if(sel < count && lan_psn[sel] >= 0)
+				snprintf(model.square, sizeof(model.square), "Over the internet");
 		}
 		else if(app == APP_LINK)
 		{
@@ -527,13 +652,28 @@ int main(void)
 			else if(!now_target)
 				snprintf(model.lines[l++], 160, "(%s does not answer right now)", target.name);
 		}
-		else if(app == APP_WAKE || app == APP_CONNECT)
+		else if(app == APP_SIGNIN)
+		{
+			model.screen = MENU_LINK;
+			snprintf(model.title, sizeof(model.title), "Play over the internet");
+			snprintf(model.url, sizeof(model.url), "%s", web_url());
+			int l = 0;
+			snprintf(model.lines[l++], 160, "1. Scan the code with your phone (same Wi-Fi as this PS4).");
+			snprintf(model.lines[l++], 160, "2. On the page: sign in to PSN with the account that owns the PS5.");
+			snprintf(model.lines[l++], 160, "3. Paste the address Sony opens and press Sign in.");
+			if(linked_at)
+				snprintf(model.lines[l++], 160, "Signed in! Going back to the list...");
+		}
+		else if(app == APP_WAKE || app == APP_CONNECT || app == APP_REMOTE)
 		{
 			model.screen = MENU_BUSY;
 			snprintf(model.title, sizeof(model.title), "%s", target.name);
-			snprintf(model.lines[0], 160, app == APP_WAKE ? "Waking up the console..." : "Connecting...");
+			snprintf(model.lines[0], 160, "%s", app == APP_WAKE ? "Waking up the console..."
+				: app == APP_REMOTE ? remote_step() : "Connecting...");
 			if(app == APP_WAKE)
 				snprintf(model.lines[1], 160, "This takes up to a minute.");
+			else if(app == APP_REMOTE)
+				snprintf(model.lines[1], 160, "Over the internet, through PSN. This can take half a minute.");
 		}
 		int uw = 0, uh = 0;
 		bool dirty = false;

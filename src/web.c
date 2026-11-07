@@ -29,6 +29,7 @@ enum { BAD_NONE, BAD_LINK, BAD_PIN };
 static int g_bad;            // 06.06: the field the error is about, outlined in red
 static char g_last_pin[16];  // 06.03/06.05: what was typed, kept in the form after a failure
 static char g_last_redirect[2048];
+static bool g_signin_only;   // 06.13: the PSN sign-in alone (for play over the internet), no PIN
 
 const char *web_url(void)
 {
@@ -148,7 +149,9 @@ static void state_text(char *out, size_t size, int *bad)
 	chiaki_mutex_unlock(&g_mutex);
 	const char *state;
 	char buf[160];
-	if(st.streaming)
+	if(g_signin_only)
+		state = psn_remote_ready() ? "Ready for play over the internet." : "";
+	else if(st.streaming)
 		state = "Playing.";
 	else if(st.regist == REGIST_RUNNING)
 		state = "Linking...";
@@ -194,6 +197,25 @@ static void page(int s)
 	snprintf(pin, sizeof(pin), "%s", g_last_pin);
 	chiaki_mutex_unlock(&g_mutex);
 
+	// 06.13: the sign-in alone: no PS5 steps, no PIN
+	const char *head = g_signin_only ? "Sign in to PSN" : "Link your PS5";
+	const char *steps = g_signin_only
+		? "<li>Sign in to PSN with the account that owns the PS5. Sony then opens an empty &quot;redirect&quot; page: "
+		  "copy its address and paste it below. It works for about a minute.</li>"
+		  "<li>Press Sign in. Then you can play over the internet, away from home too.</li>"
+		: "<li>%s</li>"
+		  "<li>On the PS5: Settings &gt; System &gt; Remote Play &gt; <b>Link Device</b>. It shows a PIN.</li>"
+		  "<li>Type the PIN below and press Link.</li>";
+	char steps_buf[1024];
+	snprintf(steps_buf, sizeof(steps_buf), steps, signed_in
+		? "<span class=ok>Signed in to PSN.</span> To use another account, sign in again and paste the new address; "
+		  "otherwise leave the address empty."
+		: "Sign in to PSN with the account that owns the PS5. Sony then opens an empty &quot;redirect&quot; page: "
+		  "copy its address and paste it below. It works for about a minute.");
+	char pin_input[512] = "";
+	if(!g_signin_only)
+		snprintf(pin_input, sizeof(pin_input), "<input id=pin name=pin class='%s' inputmode=numeric pattern='[0-9 ]*' "
+			"placeholder='PIN from the PS5 (8 digits)' autocomplete=off value='%s'>", bad == BAD_PIN ? "bad" : "", pin);
 	static char body[16384];
 	snprintf(body, sizeof(body),
 		"<!doctype html><html lang=en><head><meta charset=utf-8>"
@@ -210,32 +232,23 @@ static void page(int s)
 		"#state div{margin:4px 0}.bad{border:2px solid #f85149}"
 		"</style></head><body>"
 		"<h1>chiaki PS4</h1><div class=sub>PS5 Remote Play on your PS4</div>"
-		"<div class=card><b>Link your PS5</b><ol>"
-		"<li>%s</li>"
-		"<li>On the PS5: Settings &gt; System &gt; Remote Play &gt; <b>Link Device</b>. It shows a PIN.</li>"
-		"<li>Type the PIN below and press Link.</li></ol>"
+		"<div class=card><b>%s</b><ol>%s</ol>"
 		"<form method=post action=/link>"
 		"<a class=btn target=_blank href='LOGIN'>%s</a>"
 		"<textarea id=link name=redirect class='%s' placeholder='Address of the &quot;redirect&quot; page "
 		"(https://remoteplay.dl.playstation.net/...)'>%s</textarea>"
-		"<input id=pin name=pin class='%s' inputmode=numeric pattern='[0-9 ]*' placeholder='PIN from the PS5 (8 digits)' "
-		"autocomplete=off value='%s'>"
-		"<button type=submit>Link</button></form>"
+		"%s"
+		"<button type=submit>%s</button></form>"
 		"<div id=state>%s</div></div>"
 		"<div class=sub>Your PSN account never signs in on the PS4: the app keeps only a Remote Play token, "
 		"as chiaki does on a computer. The console's own DNS settings stay as they are.</div>"
 		"<script>setInterval(function(){fetch('/status').then(function(r){return r.json()})"
 		".then(function(j){document.getElementById('state').innerHTML=j.html;"
 		"document.getElementById('link').className=j.bad==1?'bad':'';"
-		"document.getElementById('pin').className=j.bad==2?'bad':''}).catch(function(){})},2000)</script>"
+		"var p=document.getElementById('pin');if(p)p.className=j.bad==2?'bad':''}).catch(function(){})},2000)</script>"
 		"</body></html>",
-		signed_in
-			? "<span class=ok>Signed in to PSN.</span> To use another account, sign in again and paste the new address; "
-			  "otherwise leave the address empty."
-			: "Sign in to PSN with the account that owns the PS5. Sony then opens an empty &quot;redirect&quot; page: "
-			  "copy its address and paste it below. It works for about a minute.",
-		signed_in ? "Sign in with another account" : "Sign in to PSN",
-		bad == BAD_LINK ? "bad" : "", redirect, bad == BAD_PIN ? "bad" : "", pin, state);
+		head, steps_buf, (signed_in && !g_signin_only) ? "Sign in with another account" : "Sign in to PSN",
+		bad == BAD_LINK ? "bad" : "", redirect, pin_input, g_signin_only ? "Sign in" : "Link", state);
 	// the login URL is long: splice it in for the LOGIN marker
 	static char out[20480];
 	const char *login = psn_login_url();
@@ -294,11 +307,18 @@ static void link_form(int s, const char *form)
 	}
 	else
 	{
-		have = psn_account_id(account, sizeof(account));
+		have = !g_signin_only && psn_account_id(account, sizeof(account));
 		if(!have)
 			set_msg(2, "Sign in to PSN and paste the link of the redirect page.", BAD_LINK);
 	}
-	if(have && nd != 8)
+	if(have && g_signin_only)
+	{
+		set_msg(1, "Signed in to PSN. You can close this page.", BAD_NONE);
+		chiaki_mutex_lock(&g_mutex);
+		g_last_redirect[0] = '\0';
+		chiaki_mutex_unlock(&g_mutex);
+	}
+	else if(have && nd != 8)
 		set_msg(1, "Signed in to PSN. Now type the 8-digit PIN from the PS5.", BAD_PIN);
 	else if(have)
 	{
@@ -397,8 +417,9 @@ static void *web_thread(void *user)
 	return NULL;
 }
 
-bool web_start(void)
+bool web_start(bool signin_only)
 {
+	g_signin_only = signin_only;
 	static bool mutex_ok;
 	if(!mutex_ok)
 		mutex_ok = chiaki_mutex_init(&g_mutex, false) == CHIAKI_ERR_SUCCESS;

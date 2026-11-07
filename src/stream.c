@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <chiaki/base64.h>
 #include <chiaki/session.h>
 
 #include "video.h"
@@ -191,22 +192,53 @@ void stream_set_controller(ChiakiControllerState *state)
 	chiaki_mutex_unlock(&g_session_mutex);
 }
 
+// 06.11: the LAN (keys from hosts.txt) and PSN (holepunch) starts share everything past the connect info
+static bool start(ChiakiLog *log, ChiakiConnectInfo *info_in, const char *label, int target);
+
 bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h)
 {
-	if(!g_session_mutex_ok)
-		g_session_mutex_ok = chiaki_mutex_init(&g_session_mutex, false) == CHIAKI_ERR_SUCCESS;
-	g_ps5 = h->ps5;
-	if(g_session_init)
-		stream_stop();
 	ChiakiConnectInfo info;
 	memset(&info, 0, sizeof(info));
 	info.ps5 = h->ps5;
 	info.host = host_addr;
 	memcpy(info.regist_key, h->regist_key, sizeof(info.regist_key));
 	memcpy(info.morning, h->rp_key, sizeof(info.morning));
+	return start(log, &info, host_addr, h->target);
+}
+
+bool stream_start_psn(ChiakiLog *log, ChiakiHolepunchSession hp, const char *account_b64)
+{
+	ChiakiConnectInfo info;
+	memset(&info, 0, sizeof(info));
+	info.ps5 = true;
+	info.holepunch_session = hp; // the session registers over RUDP itself and finis hp
+	size_t n = sizeof(info.psn_account_id);
+	if(chiaki_base64_decode(account_b64, strlen(account_b64), info.psn_account_id, &n) != CHIAKI_ERR_SUCCESS
+		|| n != sizeof(info.psn_account_id))
+	{
+		logf_("stream: bad AccountID %s", account_b64);
+		chiaki_holepunch_session_fini(hp);
+		g_state = STREAM_QUIT;
+		snprintf(g_quit, sizeof(g_quit), "The PSN account is not set up. Link the console again.");
+		return false;
+	}
+	return start(log, &info, "PSN", 0);
+}
+
+static bool start(ChiakiLog *log, ChiakiConnectInfo *info_in, const char *label, int target)
+{
+	if(!g_session_mutex_ok)
+		g_session_mutex_ok = chiaki_mutex_init(&g_session_mutex, false) == CHIAKI_ERR_SUCCESS;
+	g_ps5 = info_in->ps5;
+	if(g_session_init)
+		stream_stop();
+	ChiakiConnectInfo info = *info_in;
 	// The PS4 Slim decodes H.264 only; 720p30 to start with.
 	chiaki_connect_video_profile_preset(&info.video_profile, CHIAKI_VIDEO_RESOLUTION_PRESET_720p, CHIAKI_VIDEO_FPS_PRESET_30);
 	info.video_profile.codec = CHIAKI_CODEC_H264;
+	// 06.11: over the internet, less than the LAN's 10 Mbit/s (home uploads and hotspots)
+	if(info.holepunch_session)
+		info.video_profile.bitrate = 6000;
 	info.video_profile_auto_downgrade = true;
 	info.audio_video_disabled = CHIAKI_NONE_DISABLED;
 	info.packet_loss_max = 0.05;
@@ -225,7 +257,7 @@ bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h)
 	if(!video_ok)
 		video_ok = video_init();
 
-	logf_("stream: start %s ps5=%d target=%d %ux%u@%u %u kbps h264", host_addr, h->ps5, h->target,
+	logf_("stream: start %s ps5=%d target=%d %ux%u@%u %u kbps h264", label, info.ps5, target,
 		info.video_profile.width, info.video_profile.height, info.video_profile.max_fps, info.video_profile.bitrate);
 	ChiakiErrorCode err = chiaki_session_init(&g_session, &info, log);
 	if(err != CHIAKI_ERR_SUCCESS)

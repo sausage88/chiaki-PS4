@@ -1,3 +1,4 @@
+#include "chiaki/orbis_compat.h" // 06.15: FreeBSD CLOCK_MONOTONIC
 #include "display.h"
 
 #include <stdio.h>

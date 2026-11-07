@@ -125,6 +125,28 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   always close it after a link. 06.10: `session-reason-code.patch` passes unknown codes to the app, which says
   "Close the Link Device screen on the PS5, then connect again"; the Linked notice reminds of it too.
 
+- **06.15 verified** (2026-11-08): **Remote Play over the internet** (PSN holepunch), tried at home first. In the list,
+  □ on a PS5 the PSN account also knows connects through PSN; PS5s that do not answer on this network are listed
+  as "Over the internet" (✕). Log: `remote: Connected through PSN` (control hole), `Punched hole for data
+  connection`, Senkusha MTU 1454, `stream: 300 frames, 968 KB, 0 lost` at 720p30 / 6 Mbit/s. The session registers
+  over RUDP itself, so a PS5 never linked by PIN works too. Not yet tried away from home (phone hotspot). What it
+  took (06.11-06.14):
+  - chiaki-ng's real `remote/holepunch.c` (`patches/chiaki-ng/remote/holepunch-orbis.patch`: candidate sockets
+    through `select`, chiaki-ng's Android branch, so no libevent; no IPv6 socket, as on the Switch), `aia.c`
+    without its OpenSSL half, **miniupnpc** for the router's port mapping (`scripts/build_deps.sh`);
+    `src/remote.c` runs the device list and the punching on its own thread; `psn.c` refreshes the access token;
+  - Sony's push servers (`*-pushcl.np.communication.playstation.net`) send only their leaf certificate; chiaki-ng
+    repairs the chain over AIA with OpenSSL only. The missing intermediate (COMODO RSA Domain Validation Secure
+    Server CA, until 2029-02-11) is in `assets/cacert.pem`, and curl's default CA bundle is `/app0/cacert.pem` (06.12);
+  - the push websocket answered **403** until the sign-in carried a client device id: chiaki-ng's
+    `psnLoginUrl()` appends `duid=` (06.13). `psn.txt` keeps it; an older sign-in gets □ "Set up internet play",
+    a phone page that only signs in (no PIN);
+  - **musl's `CLOCK_MONOTONIC` is Linux's 1, which the FreeBSD kernel reads as `CLOCK_VIRTUAL`** (the process's
+    CPU time). Every chiaki timed wait ran on it: the 10 s wait for Ctrl before the data hole took 30+ s, and the
+    PS5 hung up first (06.14). `orbis_compat.h` sets 4; curl and miniupnpc rebuilt with it. The decode timings in
+    the log were CPU time too until now;
+  - 06.13 died once (CE-34878, no signal) after that long wait; not seen since the clock fix.
+
 ## Rungs
 
 1. **00.0x: discovery and network.** Confirm that the PS4 broadcast reaches the PS5 Pro and the reply comes back.

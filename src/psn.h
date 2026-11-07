@@ -23,4 +23,11 @@ bool psn_sign_in(const char *redirect, char *account_b64, size_t account_size, c
 // AccountID from psn.txt, if signed in before.
 bool psn_account_id(char *account_b64, size_t size);
 
+// 06.13: signed in with a device id (duid), which play over the internet needs; false for older sign-ins.
+bool psn_remote_ready(void);
+
+// 06.11: a valid access token for Remote Play over the internet (holepunch): the saved one, or a new one
+// from the refresh token (saved back). *signed_out: no sign-in, or Sony refused the refresh token.
+bool psn_access_token(char *out, size_t size, char *err, size_t err_size, bool *signed_out);
+
 #endif

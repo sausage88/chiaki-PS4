@@ -7,6 +7,8 @@
 
 #include <chiaki/controller.h>
 #include <chiaki/log.h>
+#include <arpa/inet.h> // INET6_ADDRSTRLEN for holepunch.h
+#include <chiaki/remote/holepunch.h>
 
 typedef enum
 {
@@ -31,6 +33,9 @@ bool stream_host_load(const char *host_addr, StreamHost *out);
 uint64_t stream_host_credential(const StreamHost *h);
 
 bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h);
+// 06.11: over the internet: hp from remote.c (its control hole punched), the PSN AccountID (base64).
+// The session owns hp from here, also when the start fails.
+bool stream_start_psn(ChiakiLog *log, ChiakiHolepunchSession hp, const char *account_b64);
 void stream_stop(void); // stop + join + fini; safe when idle
 StreamState stream_state(void);
 const char *stream_quit_reason(void); // 06.02: why the last session ended ("" if it did not)

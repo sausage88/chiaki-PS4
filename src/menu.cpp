@@ -54,11 +54,16 @@ static void paint_list(const MenuModel *m)
 		v.badWhy[i] = m->missing[i].line;
 	}
 	v.backdrop = &g_backdrop;
-	static char cross[48];
+	static char cross[48], square[48];
 	snprintf(cross, sizeof(cross), "{cross} %s", m->cross);
-	v.foot.item[0] = m->n ? cross : NULL;
-	v.foot.item[m->n ? 1 : 0] = "{triangle} Search again";
-	v.foot.n = m->n ? 2 : 1;
+	snprintf(square, sizeof(square), "{square} %s", m->square);
+	int f = 0;
+	if(m->n)
+		v.foot.item[f++] = cross;
+	if(m->n && m->square[0])
+		v.foot.item[f++] = square;
+	v.foot.item[f++] = "{triangle} Search again";
+	v.foot.n = f;
 	v.foot.back = m->n == 0 ? "Looking for consoles on your network..." : NULL;
 	Ui_PaintList(&g_canvas, &v);
 }

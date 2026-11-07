@@ -21,6 +21,12 @@ typedef struct { void *__p; } pthread_condattr_t;
 
 _Static_assert(sizeof(pthread_condattr_t) == 8 && sizeof(pthread_mutexattr_t) == 8, "musl attr types won");
 
+// 06.15: musl's CLOCK_MONOTONIC is Linux's 1, which the FreeBSD kernel reads as CLOCK_VIRTUAL: the process's
+// CPU time. Every chiaki "monotonic" clock and timed wait ran on it, so a 10 s wait for Ctrl took 30+ s of
+// real time (and the decode timings were CPU time). FreeBSD's CLOCK_MONOTONIC is 4.
+#undef CLOCK_MONOTONIC
+#define CLOCK_MONOTONIC 4
+
 // libc getifaddrs fails on Orbis ("Protocol not supported"), and utils.h's FreeBSD broadcast path needs
 // it (01.03). One interface from sceNetCtlGetInfo instead; see orbis_compat.c.
 int chiakips4_getifaddrs(struct ifaddrs **ifap);
