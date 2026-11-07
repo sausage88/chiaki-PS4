@@ -31,6 +31,20 @@ CHIAKI_EXPORT chiaki_socket_t *chiaki_get_holepunch_sock(ChiakiHolepunchSession 
 	return NULL;
 }
 
+CHIAKI_EXPORT void chiaki_get_ps_selected_addr(ChiakiHolepunchSession session, char *ps_ip)
+{
+	(void)session;
+	stub_called(__func__);
+	ps_ip[0] = '\0';
+}
+
+CHIAKI_EXPORT uint16_t chiaki_get_ps_ctrl_port(ChiakiHolepunchSession session)
+{
+	(void)session;
+	stub_called(__func__);
+	return 0;
+}
+
 CHIAKI_EXPORT ChiakiErrorCode holepunch_session_create_offer(ChiakiHolepunchSession session)
 {
 	(void)session;

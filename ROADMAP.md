@@ -23,6 +23,21 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
     `pthread_clockjoin_np` → `pthread_timedjoin_np`. `holepunch_stub.c`: holepunch + aia;
   - OpenOrbis `signal.h`: the `sa_sigaction` macro names a missing member; use `__sa_handler.__sa_sigaction`;
   - the discovery ports 9303-9311 are taken on the PS4 (its own Remote Play): chiaki-lib binds 9312.
+- **02.06 verified** (2026-11-07): the PS4 is registered with the PS5 (PIN link). `make account-id` gives the PSN
+  AccountID (chiaki-ng's script) and goes into `local.env`. Then, while the app runs, `make regist PIN=…`
+  drops `/data/chiakips4/regist.txt`. The app links to the discovered PS5 and appends the keys to
+  `/data/chiakips4/hosts.txt` (`src/regist.c`). Log: `Regist successfully received response`,
+  `regist: OK, 192.168.1.52 "PS5-373"`; the screen turns cyan. What it took (02.01-02.05):
+  - **chiaki-ng bug**: in the mbedtls build, `chiaki_rpcrypt_generate_iv` writes the 32-byte HMAC-SHA256 into
+    `hmac[16]`. The Orbis stack protector kills the process through `__stack_chk_fail` with no signal, so the
+    crash handler stays silent. Fixed by `patches/chiaki-ng/rpcrypt-hmac-size.patch`; found by replaying the
+    steps on the main thread with a log line each (02.03-02.04);
+  - `fcntl(F_SETFL, O_NONBLOCK)` fails on Orbis sockets (errno 13). `sceNetSetsockopt(0xffff, SO_NBIO 0x1200)`
+    works (`patches/chiaki-ng/sock-nonblock.patch` → `chiakips4_socket_set_nonblock`);
+  - upstream fixes live in `patches/chiaki-ng/<file>-*.patch`; `chiaki.mk` applies them to copies in
+    `build/gen/patched/`, and the submodule stays clean;
+  - defensive, not proven needed: a 1 MB stack for chiaki threads, a numeric-IP `getaddrinfo`, the crash handler
+    on `sigaltstack`, and `boot.prev.log` kept across restarts.
 
 ## Rungs
 
@@ -39,8 +54,8 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
    - `thread.c` → pthread (OpenOrbis has it), `random.c` → `sceKernelGetRandom` or `/dev/urandom`.
    - Opus: build libopus from source, or stub audio until rung 4.
 3. **02.xx: registration.** On the PS5: Settings → System → Remote Play → Link Device → PIN. Plus the AccountID
-   (base64) of the PSN account that owns the PS5 (chiaki-ng has a script). Store it in `/data/chiakips4/hosts.json`.
-   PIN input: `sceImeDialog` (as in SourceEngine `orbis_ime.cpp`).
+   (base64) of the PSN account that owns the PS5 (chiaki-ng has a script). Done (02.06): keys in
+   `/data/chiakips4/hosts.txt`, the PIN sent from the Mac. On-console PIN input (`sceImeDialog`) goes to rung 07.
 4. **03.xx: session and video.** `chiaki_session_start` → frames arrive in the `video_sample_cb`.
    Decoding: the PS4 hardware decoder through `sceVideodec2` (H.264; the PS4 Slim cannot do HEVC, so ask
    the PS5 for `CHIAKI_CODEC_H264`, 720p/1080p at 30/60). Output: NV12 → VideoOut (shader or CPU

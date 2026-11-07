@@ -12,6 +12,19 @@ CHIAKI_LIB_SRCS := $(filter-out \
 	$(wildcard $(CHIAKI)/lib/src/*.c)) \
 	$(CHIAKI)/lib/src/remote/rudp.c $(CHIAKI)/lib/src/remote/rudpsendbuffer.c
 
+# Upstream bugs fixed here, not in the submodule: patches/chiaki-ng/<file>-*.patch is applied to a copy
+# of lib/src/<file>.c in $(GEN)/patched, which replaces the original in the build.
+CHIAKI_PATCHES := $(wildcard patches/chiaki-ng/*.patch)
+CHIAKI_PATCHED := $(sort $(foreach p,$(CHIAKI_PATCHES),$(firstword $(subst -, ,$(notdir $(p))))))
+CHIAKI_LIB_SRCS := $(filter-out $(addprefix $(CHIAKI)/lib/src/,$(addsuffix .c,$(CHIAKI_PATCHED))),$(CHIAKI_LIB_SRCS)) \
+	$(addprefix $(GEN)/patched/,$(addsuffix .c,$(CHIAKI_PATCHED)))
+
+$(GEN)/patched/%.c: $(CHIAKI)/lib/src/%.c $(CHIAKI_PATCHES)
+	@mkdir -p $(dir $@)
+	cp $< $@.tmp
+	for p in patches/chiaki-ng/$*-*.patch; do patch -s -p1 -d $(dir $@) $(notdir $@).tmp < $$p || exit 1; done
+	mv $@.tmp $@
+
 CHIAKI_SRCS := $(CHIAKI_LIB_SRCS) \
 	$(GEN)/takion.pb.c \
 	$(CHIAKI_TP)/nanopb/pb_common.c $(CHIAKI_TP)/nanopb/pb_decode.c $(CHIAKI_TP)/nanopb/pb_encode.c \
@@ -22,7 +35,7 @@ CHIAKI_SRCS := $(CHIAKI_LIB_SRCS) \
 
 CHIAKI_OBJS := $(patsubst %.c,$(INTDIR)/chiaki/%.o,$(CHIAKI_SRCS))
 
-CHIAKI_INCS := -I$(CHIAKI)/lib/include -I$(GEN) -I$(CHIAKI_TP)/nanopb \
+CHIAKI_INCS := -I$(CHIAKI)/lib/include -I$(CHIAKI)/lib/src -I$(GEN) -I$(CHIAKI_TP)/nanopb \
 	-I$(CHIAKI_TP)/jerasure/include -I$(CHIAKI_TP)/gf-complete/include \
 	-I$(CHIAKI_TP)/curl/include -I$(DEPS)/include
 
@@ -62,3 +75,6 @@ $(INTDIR)/chiaki/%.o: %.c chiaki.mk src/chiaki/orbis_compat.h
 build/libchiaki.a: $(CHIAKI_OBJS)
 	rm -f $@
 	$(LLVM_BIN)/llvm-ar rcs $@ $^
+
+# keep the patched copies (make would delete them as intermediates and rebuild every time)
+.SECONDARY: $(addprefix $(GEN)/patched/,$(addsuffix .c,$(CHIAKI_PATCHED)))

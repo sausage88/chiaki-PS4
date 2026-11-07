@@ -4,6 +4,7 @@
 #define CHIAKIPS4_ORBIS_COMPAT_H
 
 #include <ifaddrs.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <time.h>
@@ -25,5 +26,26 @@ void chiakips4_freeifaddrs(struct ifaddrs *ifa);
 // libkernel only has pthread_timedjoin_np (realtime deadline). See orbis_compat.c.
 int chiakips4_pthread_clockjoin_np(pthread_t thread, void **retval, clockid_t clock, const struct timespec *abstime);
 #define pthread_clockjoin_np chiakips4_pthread_clockjoin_np
+
+
+// 02.02: regist died right after chiaki_regist_start with no signal logged. libc getaddrinfo on Orbis is
+// a suspect (getifaddrs already failed there); chiaki only ever passes numeric hosts on the LAN, so
+// parse those with inet_pton and fall back to libc for names. See orbis_compat.c.
+int chiakips4_getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res);
+void chiakips4_freeaddrinfo(struct addrinfo *ai);
+#define getaddrinfo chiakips4_getaddrinfo
+#define freeaddrinfo chiakips4_freeaddrinfo
+
+// 02.02: libkernel's default pthread stack is small; chiaki threads (regist, session, takion) keep
+// kilobytes of buffers on the stack. Every chiaki thread gets CHIAKIPS4_THREAD_STACK.
+#define CHIAKIPS4_THREAD_STACK (1024 * 1024)
+int chiakips4_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*func)(void *), void *arg);
+#define pthread_create chiakips4_pthread_create
+
+
+// 02.06: fcntl(F_SETFL, O_NONBLOCK) fails on Orbis sockets ("Regist failed to set request socket
+// non-blocking", 02.05). sock.c's chiaki_socket_set_nonblock calls this instead
+// (patches/chiaki-ng/sock-nonblock.patch): fcntl, then SCE_NET_SO_NBIO, then FIONBIO.
+int chiakips4_socket_set_nonblock(int sock, int nonblock);
 
 #endif

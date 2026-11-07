@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <signal.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #include <galois.h>
 
@@ -26,6 +27,8 @@
 #include <chiaki/random.h>
 #include <chiaki/thread.h>
 
+#include "regist.h"
+
 #define LOG_DIR  "/data/chiakips4"
 #define LOG_PATH LOG_DIR "/boot.log"
 
@@ -34,7 +37,7 @@
 static FILE *g_log;
 static ChiakiLog g_chiaki_log;
 
-static void logf_(const char *fmt, ...)
+void logf_(const char *fmt, ...)
 {
 	va_list ap;
 	char line[1024];
@@ -61,6 +64,7 @@ typedef struct
 	char name[64];
 	char type[16];
 	char state[16];
+	ChiakiTarget target;
 } Host;
 
 static ChiakiMutex g_hosts_mutex;
@@ -83,6 +87,7 @@ static void discovery_cb(ChiakiDiscoveryHost *dh, void *user)
 		snprintf(h->name, sizeof(h->name), "%s", dh->host_name ? dh->host_name : "?");
 		snprintf(h->type, sizeof(h->type), "%s", dh->host_type ? dh->host_type : "?");
 		snprintf(h->state, sizeof(h->state), "%s", chiaki_discovery_host_state_string(dh->state));
+		h->target = chiaki_discovery_host_system_version_target(dh);
 		logf_("discovery: %s %s \"%s\" %s fw=%s", h->type, h->addr, h->name, h->state,
 			dh->system_version ? dh->system_version : "?");
 	}
@@ -143,17 +148,39 @@ static void crash_handler(int sig, siginfo_t *info, void *ctx)
 	raise(sig);
 }
 
+// 02.02: regist died with nothing logged; a stack overflow would fault again in the handler, so it
+// runs on its own stack. sigaltstack is per thread: chiaki threads get theirs in thread_start_cb.
+static void crash_altstack(void)
+{
+	stack_t ss;
+	memset(&ss, 0, sizeof(ss));
+	ss.ss_size = 64 * 1024;
+	ss.ss_sp = malloc(ss.ss_size);
+	if(ss.ss_sp)
+		sigaltstack(&ss, NULL);
+}
+
 static void install_crash_handler(void)
 {
+	crash_altstack();
 	struct sigaction sa;
 	memset(&sa, 0, sizeof(sa));
 	sa.__sa_handler.__sa_sigaction = crash_handler; // OpenOrbis signal.h: the sa_sigaction macro names a missing member
-	sa.sa_flags = SA_SIGINFO;
+	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+	sigaction(SIGSYS, &sa, NULL);
 	sigaction(SIGSEGV, &sa, NULL);
 	sigaction(SIGBUS, &sa, NULL);
 	sigaction(SIGILL, &sa, NULL);
 	sigaction(SIGFPE, &sa, NULL);
 	sigaction(SIGABRT, &sa, NULL);
+}
+
+// Every chiaki thread calls chiaki_thread_set_affinity first: a start marker and its crash stack.
+static void thread_start_cb(ChiakiThreadName name, void *user)
+{
+	(void)user;
+	crash_altstack();
+	logf_("thread start: %d", (int)name);
 }
 
 int sceRandomGetRandomNumber(void *buf, size_t size);
@@ -176,6 +203,7 @@ static void lib_init_steps(void)
 int main(void)
 {
 	mkdir(LOG_DIR, 0777);
+	rename(LOG_PATH, LOG_DIR "/boot.prev.log"); // 02.02: a restart no longer wipes the last run's log
 	g_log = fopen(LOG_PATH, "w");
 	logf_("chiakiPs4 " CHIAKIPS4_VERSION " boot, main=%p", (void *)&main);
 	install_crash_handler();
@@ -184,6 +212,7 @@ int main(void)
 	logf_("sysmodule RANDOM: %#x", sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM));
 
 	chiaki_log_init(&g_chiaki_log, CHIAKI_LOG_ALL & ~CHIAKI_LOG_VERBOSE, chiaki_log_cb, NULL);
+	chiaki_thread_set_affinity_cb(thread_start_cb, NULL);
 	lib_init_steps();
 	ChiakiErrorCode err = chiaki_lib_init();
 	logf_("chiaki_lib_init: %s", chiaki_error_string(err));
@@ -230,8 +259,10 @@ int main(void)
 		logf_("discovery: start failed: %s", chiaki_error_string(err));
 
 	// Screen: dark blue = nothing found, green = a PS5 answered, yellow = only PS4s, red = chiaki-lib
-	// failed. Cross rescans.
-	for(;;)
+	// failed. Registration (02.01): purple = running, cyan = the PS5 is registered, orange = it failed.
+	// Cross rescans.
+	bool ps5_known = false;
+	for(uint32_t frame = 0;; frame++)
 	{
 		SDL_Event ev;
 		while(SDL_PollEvent(&ev))
@@ -246,12 +277,33 @@ int main(void)
 		}
 		chiaki_mutex_lock(&g_hosts_mutex);
 		int count = g_host_count, ps5 = 0;
+		Host ps5_host;
 		for(int i = 0; i < count; i++)
-			ps5 |= !strcmp(g_hosts[i].type, "PS5");
+			if(!ps5 && !strcmp(g_hosts[i].type, "PS5"))
+			{
+				ps5 = 1;
+				ps5_host = g_hosts[i];
+			}
 		chiaki_mutex_unlock(&g_hosts_mutex);
+		// once a second: is the PS5 in hosts.txt, and is there a regist.txt from the Mac
+		if(ps5 && frame % 60 == 0)
+		{
+			regist_poll(&g_chiaki_log, ps5_host.addr, ps5_host.name, ps5_host.target);
+			bool known = regist_host_known(ps5_host.addr);
+			if(known && !ps5_known)
+				logf_("regist: %s is registered", ps5_host.addr);
+			ps5_known = known;
+		}
+		RegistState rs = regist_state();
 		if(ren)
 		{
-			if(!disc_ok)
+			if(rs == REGIST_RUNNING)
+				SDL_SetRenderDrawColor(ren, 0x60, 0x20, 0x90, 0xff);
+			else if(rs == REGIST_FAILED)
+				SDL_SetRenderDrawColor(ren, 0xd0, 0x60, 0x10, 0xff);
+			else if(ps5 && (rs == REGIST_OK || ps5_known))
+				SDL_SetRenderDrawColor(ren, 0x10, 0x90, 0xa0, 0xff);
+			else if(!disc_ok)
 				SDL_SetRenderDrawColor(ren, 0x90, 0x10, 0x10, 0xff);
 			else if(ps5)
 				SDL_SetRenderDrawColor(ren, 0x10, 0x80, 0x30, 0xff);

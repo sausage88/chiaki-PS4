@@ -2,8 +2,10 @@
 #   make -j            → ChiakiPS4.pkg
 #   make upload        → GoldHEN FTP → /data/pkg/ChiakiPS4.pkg
 #   make fetch-log     → _boot_latest.log (from /data/chiakips4/boot.log)
+#   make account-id    → PSN AccountID (once; put it in local.env as CHIAKI_ACCOUNT_ID)
+#   make regist PIN=…  → register with the PS5 while the app runs
 
-VERSION    := 01.05
+VERSION    := 02.06
 TITLE      := chiaki PS4
 TITLE_ID   := CHKI00001
 CONTENT_ID := IV0000-CHKI00001_00-CHIAKIPS40000000
@@ -96,7 +98,16 @@ upload: $(PKG_NAME)
 fetch-log:
 	scripts/fetch_log.sh
 
+# Registration (rung 02): make regist PIN=12345678 [ACCOUNT=<base64>]
+regist:
+	scripts/regist.sh '$(PIN)' $(ACCOUNT)
+
+# PSN AccountID (base64) of the account that owns the PS5: chiaki-ng's script, browser login to Sony.
+account-id: $(VENV)/bin/python
+	$(VENV)/bin/pip install -q requests
+	$(VENV)/bin/python $(CHIAKI)/scripts/psn-account-id.py
+
 clean:
 	rm -rf $(INTDIR) eboot.bin pkg.gp4 $(CONTENT_ID).pkg $(PKG_NAME) sce_sys/param.sfo sce_sys/about sce_module
 
-.PHONY: all upload fetch-log clean
+.PHONY: all upload fetch-log regist account-id clean

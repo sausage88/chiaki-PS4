@@ -1,0 +1,15 @@
+--- a/lib/src/sock.c
++++ b/lib/src/sock.c
+@@ -5,7 +5,11 @@
+ 
+ CHIAKI_EXPORT ChiakiErrorCode chiaki_socket_set_nonblock(chiaki_socket_t sock, bool nonblock)
+ {
+-#ifdef _WIN32
++#if defined(__ORBIS__)
++	// chiakiPs4: fcntl(F_SETFL) fails on Orbis sockets (02.05); see src/chiaki/orbis_compat.c
++	if(chiakips4_socket_set_nonblock(sock, nonblock) != 0)
++		return CHIAKI_ERR_UNKNOWN;
++#elif defined(_WIN32)
+ 	u_long nbio = nonblock ? 1 : 0;
+ 	if(ioctlsocket(sock, FIONBIO, &nbio) != NO_ERROR)
+ 		return CHIAKI_ERR_UNKNOWN;
