@@ -77,6 +77,11 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
     fails), so YUV→RGBA is swscale on the CPU (~2.5 ms for 720p) and the system's precompiled `texmap`
     shader draws it. The YUV shader path stays in for firmwares that can compile.
 
+- **04.02 verified** (2026-11-07): PS5 sound on the PS4 (owner: "sound works"). chiaki's Opus decoder (libopus) →
+  a ring buffer of at most 60 ms → `sceAudioOutOutput` in 256-sample blocks on its own thread (`src/audio.c`).
+  Under the system caps, `sceAudioOutOpen` for the logged-in user is `0x809b0001`; the SYSTEM user `0xFF`
+  opens (the reverse of Lumen's game-caps advice). Log: 1 underrun and 704 samples dropped while starting.
+
 ## Rungs
 
 1. **00.0x: discovery and network.** Confirm that the PS4 broadcast reaches the PS5 Pro and the reply comes back.

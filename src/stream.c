@@ -7,12 +7,16 @@
 #include <chiaki/session.h>
 
 #include "video.h"
+#include "audio.h"
+
+#include <chiaki/opusdecoder.h>
 
 void logf_(const char *fmt, ...);
 
 static ChiakiSession g_session;
 static bool g_session_init;
 static bool g_ps5;
+static ChiakiOpusDecoder g_opus;
 // input.c's thread sends controller states; stream_stop must not fini the session under it
 static ChiakiMutex g_session_mutex;
 static bool g_session_mutex_ok;
@@ -130,8 +134,11 @@ static bool video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool fr
 		double dec, up;
 		uint32_t nd, ns;
 		video_stats(&dec, &up, &nd, &ns);
-		logf_("stream: %u frames, %llu KB, %d lost%s; decode %.1f ms x%u, upload+stretch %.1f ms x%u", n,
-			(unsigned long long)(g_bytes / 1024), g_lost, frame_recovered ? " (last recovered)" : "", dec, nd, up, ns);
+		uint32_t aund, adrop;
+		audio_stats(&aund, &adrop);
+		logf_("stream: %u frames, %llu KB, %d lost%s; decode %.1f ms x%u, upload+stretch %.1f ms x%u; "
+			"audio underruns %u, dropped %u", n, (unsigned long long)(g_bytes / 1024), g_lost,
+			frame_recovered ? " (last recovered)" : "", dec, nd, up, ns, aund, adrop);
 	}
 	return ok;
 }
@@ -188,12 +195,19 @@ bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h)
 	g_session_init = true;
 	chiaki_session_set_event_cb(&g_session, event_cb, NULL);
 	chiaki_session_set_video_sample_cb(&g_session, video_cb, NULL);
+	// 04.01: Opus → audio.c
+	chiaki_opus_decoder_init(&g_opus, log);
+	chiaki_opus_decoder_set_cb(&g_opus, audio_settings_cb, audio_frame_cb, NULL);
+	ChiakiAudioSink sink;
+	chiaki_opus_decoder_get_sink(&g_opus, &sink);
+	chiaki_session_set_audio_sink(&g_session, &sink);
 	g_state = STREAM_CONNECTING;
 	err = chiaki_session_start(&g_session);
 	if(err != CHIAKI_ERR_SUCCESS)
 	{
 		logf_("stream: session_start failed: %s", chiaki_error_string(err));
 		chiaki_session_fini(&g_session);
+		chiaki_opus_decoder_fini(&g_opus);
 		g_session_init = false;
 		g_state = STREAM_QUIT;
 		return false;
@@ -209,6 +223,7 @@ void stream_stop(void)
 	chiaki_session_join(&g_session);
 	chiaki_mutex_lock(&g_session_mutex);
 	chiaki_session_fini(&g_session);
+	chiaki_opus_decoder_fini(&g_opus);
 	g_session_init = false;
 	chiaki_mutex_unlock(&g_session_mutex);
 	if(g_state != STREAM_QUIT)

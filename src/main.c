@@ -33,6 +33,7 @@
 #include "video.h"
 #include "input.h"
 #include "display.h"
+#include "audio.h"
 
 #define LOG_DIR  "/data/chiakips4"
 #define LOG_PATH LOG_DIR "/boot.log"
@@ -259,6 +260,7 @@ int main(void)
 	logf_("display: %s", display_backend());
 	// 03.04: the pad is ours (scePad), not SDL's: input.c streams it to the host
 	input_init();
+	audio_init(); // 04.01
 
 	ChiakiDiscovery disc;
 	ChiakiDiscoveryThread disc_thread;
