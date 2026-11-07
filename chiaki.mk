@@ -19,7 +19,12 @@ CHIAKI_PATCHED := $(sort $(foreach p,$(CHIAKI_PATCHES),$(firstword $(subst -, ,$
 CHIAKI_LIB_SRCS := $(filter-out $(addprefix $(CHIAKI)/lib/src/,$(addsuffix .c,$(CHIAKI_PATCHED))),$(CHIAKI_LIB_SRCS)) \
 	$(addprefix $(GEN)/patched/,$(addsuffix .c,$(CHIAKI_PATCHED)))
 
-$(GEN)/patched/%.c: $(CHIAKI)/lib/src/%.c $(CHIAKI_PATCHES)
+# 04.08: removing a patch changes no remaining file's mtime, so the copies also depend on the list itself
+# (rewritten only when it changes). Without it a dropped probe patch stayed in the build.
+CHIAKI_PATCH_LIST := $(GEN)/patched/patches.list
+$(shell mkdir -p $(GEN)/patched; echo '$(CHIAKI_PATCHES)' | cmp -s - $(CHIAKI_PATCH_LIST) || echo '$(CHIAKI_PATCHES)' > $(CHIAKI_PATCH_LIST))
+
+$(GEN)/patched/%.c: $(CHIAKI)/lib/src/%.c $(CHIAKI_PATCHES) $(CHIAKI_PATCH_LIST)
 	@mkdir -p $(dir $@)
 	cp $< $@.tmp
 	for p in patches/chiaki-ng/$*-*.patch; do test -s $$p && patch -s -p1 -d $(dir $@) $(notdir $@).tmp < $$p || exit 1; done
