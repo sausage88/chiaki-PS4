@@ -29,6 +29,13 @@ Structs: shadPS4 `videodec.h` (config 0x28, resource 0x38, ctrl 0x18, frame buff
 - With DPB 16, the AU of SPS+PPS joined to the IDR: **the first `sceVideodecDecode` never returns**, then
   CE-34878. Same with the workspace and frame in WB_ONION or WC_GARLIC.
 
+## CATEGORY gd instead of gde (05.15)
+
+With `--authinfo` and `ATTRIBUTE 32` kept: Piglet fails (`eglGetDisplay` → EGL_NO_DISPLAY), so it needs `gde`.
+As a game the process gets **4608 MB** of direct memory (768 MB as `gde`). The v1 decoder is created as before and
+its first Decode still never returns: the category is not what blocks it (with no Piglet, nothing in the process
+drives the GPU at all).
+
 ## Reading
 
 Both APIs reach the GPU (Videodec2: a compute queue; Videodec v1 has a `SHADER_CONTEXT_POINTER` error), and in
