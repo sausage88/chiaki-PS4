@@ -4,6 +4,7 @@
 #define CHIAKIPS4_INPUT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define INPUT_POLL_MS 4
@@ -15,5 +16,13 @@
 
 bool input_init(void);
 uint32_t input_take_pressed(void);
+
+// 04.03, from the host (stream.c's event callback): DS4 motors (left = large/low, right = small/high),
+// the light bar, and the host's request to recentre the motion.
+void input_rumble(uint8_t left, uint8_t right);
+void input_lightbar(uint8_t r, uint8_t g, uint8_t b);
+void input_motion_reset(void);
+// 04.05: one DualSense haptics frame (stereo int16 PCM, 3 kHz) from the session → the DS4 motors.
+void input_haptics_frame(const uint8_t *buf, size_t size);
 
 #endif

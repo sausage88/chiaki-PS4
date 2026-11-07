@@ -8,6 +8,7 @@
 
 #include "video.h"
 #include "audio.h"
+#include "input.h"
 
 #include <chiaki/opusdecoder.h>
 
@@ -110,6 +111,21 @@ static void event_cb(ChiakiEvent *event, void *user)
 		case CHIAKI_EVENT_NICKNAME_RECEIVED:
 			logf_("stream: nickname %.*s", (int)sizeof(event->server_nickname), event->server_nickname);
 			break;
+		case CHIAKI_EVENT_RUMBLE:
+		{
+			static uint32_t n;
+			if(n++ < 5 || n % 200 == 0)
+				logf_("stream: rumble %u/%u (#%u)", event->rumble.left, event->rumble.right, n);
+			input_rumble(event->rumble.left, event->rumble.right);
+			break;
+		}
+		case CHIAKI_EVENT_LED_COLOR:
+			input_lightbar(event->led_state[0], event->led_state[1], event->led_state[2]);
+			break;
+		case CHIAKI_EVENT_MOTION_RESET:
+			logf_("stream: motion reset");
+			input_motion_reset();
+			break;
 		case CHIAKI_EVENT_VIDEO_FEC_FAILURE:
 			logf_("stream: FEC failure at frame %d", event->video_fec_failure.frame_index);
 			break;
@@ -143,6 +159,12 @@ static bool video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool fr
 	return ok;
 }
 
+static void haptics_cb(uint8_t *buf, size_t buf_size, void *user)
+{
+	(void)user;
+	input_haptics_frame(buf, buf_size);
+}
+
 bool stream_is_ps5(void) { return g_ps5; }
 
 void stream_set_controller(ChiakiControllerState *state)
@@ -174,6 +196,9 @@ bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h)
 	info.video_profile_auto_downgrade = true;
 	info.audio_video_disabled = CHIAKI_NONE_DISABLED;
 	info.packet_loss_max = 0.05;
+	// 04.05: present as a DualSense, as chiaki-ng does: games then send haptics (input_haptics_frame)
+	// instead of nothing; plain rumble events stay handled too.
+	info.enable_dualsense = true;
 	info.enable_idr_on_fec_failure = true;
 
 	g_frames = 0;
@@ -201,6 +226,9 @@ bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h)
 	ChiakiAudioSink sink;
 	chiaki_opus_decoder_get_sink(&g_opus, &sink);
 	chiaki_session_set_audio_sink(&g_session, &sink);
+	ChiakiAudioSink haptics = { 0 };
+	haptics.frame_cb = haptics_cb;
+	chiaki_session_set_haptics_sink(&g_session, &haptics);
 	g_state = STREAM_CONNECTING;
 	err = chiaki_session_start(&g_session);
 	if(err != CHIAKI_ERR_SUCCESS)

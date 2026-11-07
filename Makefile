@@ -5,7 +5,7 @@
 #   make account-id    → PSN AccountID (once; put it in local.env as CHIAKI_ACCOUNT_ID)
 #   make regist PIN=…  → register with the PS5 while the app runs
 
-VERSION    := 04.02
+VERSION    := 04.05
 TITLE      := chiaki PS4
 TITLE_ID   := CHKI00001
 CONTENT_ID := IV0000-CHKI00001_00-CHIAKIPS40000000

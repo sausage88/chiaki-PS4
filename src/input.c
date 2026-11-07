@@ -8,6 +8,7 @@
 #include <orbis/libkernel.h>
 
 #include <chiaki/controller.h>
+#include <chiaki/orientation.h>
 #include <chiaki/thread.h>
 
 #include "stream.h"
@@ -17,6 +18,13 @@ void logf_(const char *fmt, ...);
 static int g_pad = -1;
 static volatile uint32_t g_pressed;
 static ChiakiThread g_thread;
+static volatile bool g_motion_reset;
+#define HAPTIC_HOLD_US 60000      // 04.05: no haptics frame this long → motors off
+static volatile uint64_t g_haptic_us; // last haptics frame that vibrated (sceKernelGetProcessTime, us)
+static volatile bool g_haptic_on;
+
+// 04.03: libScePad has it; OpenOrbis' Pad.h declares it `void f()`, so call it through the real signature
+typedef int32_t (*PadSetMotionSensorState)(int32_t handle, bool enable);
 
 // DS4 touchpad → the host's: chiaki-ng streamsession.cpp scales to 1919x1079 for a PS5, 1920x942 for a PS4.
 #define DS4_TOUCH_W 1920
@@ -67,6 +75,14 @@ static void *input_thread(void *user)
 	ChiakiControllerState st, sent;
 	chiaki_controller_state_set_idle(&st);
 	chiaki_controller_state_set_idle(&sent);
+	// 04.03: motion. scePad gives the DS4 gyro in rad/s and accel in g (the units chiaki wants);
+	// chiaki's Madgwick tracker turns them into the orientation quaternion, as chiaki-ng does for SDL.
+	ChiakiOrientationTracker orient;
+	chiaki_orientation_tracker_init(&orient);
+	ChiakiAccelNewZero accel_zero, real_accel;
+	chiaki_accel_new_zero_set_inactive(&accel_zero, false);
+	chiaki_accel_new_zero_set_inactive(&real_accel, true);
+	uint64_t motion_logs = 0;
 	int8_t touch_ids[2] = { -1, -1 };
 	uint8_t touch_fingers[2] = { 0, 0 };
 	uint32_t prev = 0;
@@ -111,11 +127,35 @@ static void *input_thread(void *user)
 			st.right_y = stick_axis(d.rightStick.y);
 			map_touch(&st, &d, touch_ids, touch_fingers, stream_is_ps5());
 
+			// 04.04: OpenOrbis' OrbisPadData names these two the wrong way round. Sony's ScePadData is
+			// orientation, acceleration, angularVelocity: at rest 04.03 logged "vel" = (0, 1, 0) (gravity, g)
+			// and "acell" = 0. So .vel is the accelerometer and .acell the gyro.
+			float ax = d.vel.x, ay = d.vel.y, az = d.vel.z, gx = d.acell.x, gy = d.acell.y, gz = d.acell.z;
+			chiaki_accel_new_zero_set_active(&real_accel, ax, ay, az, true);
+			if(g_motion_reset)
+			{
+				// the host asked to recentre: the current pull of gravity becomes "level"
+				chiaki_accel_new_zero_set_active(&accel_zero, ax, ay, az, false);
+				chiaki_orientation_tracker_init(&orient);
+				g_motion_reset = false;
+			}
+			chiaki_orientation_tracker_update(&orient, gx, gy, gz, ax, ay, az, &accel_zero, false, (uint32_t)d.timestamp);
+			chiaki_orientation_tracker_apply_to_controller_state(&orient, &st);
+			if(motion_logs < 3 || (motion_logs % 15000) == 0) // the first samples, then once a minute
+				logf_("input: gyro %.2f %.2f %.2f rad/s, accel %.2f %.2f %.2f g, ts %llu", gx, gy, gz, ax, ay, az,
+					(unsigned long long)d.timestamp);
+			motion_logs++;
+
 			if(!chiaki_controller_state_equals(&st, &sent))
 			{
 				stream_set_controller(&st);
 				sent = st;
 			}
+		}
+		if(g_haptic_on && sceKernelGetProcessTime() - g_haptic_us > HAPTIC_HOLD_US)
+		{
+			g_haptic_on = false;
+			input_rumble(0, 0);
 		}
 		sceKernelUsleep(INPUT_POLL_MS * 1000);
 	}
@@ -141,6 +181,7 @@ bool input_init(void)
 	logf_("input: user %d, pad handle %d", uid, g_pad);
 	if(g_pad < 0)
 		return false;
+	logf_("input: motion sensors %#x", ((PadSetMotionSensorState)scePadSetMotionSensorState)(g_pad, true));
 	return chiaki_thread_create(&g_thread, input_thread, NULL) == CHIAKI_ERR_SUCCESS;
 }
 
@@ -149,4 +190,63 @@ uint32_t input_take_pressed(void)
 	uint32_t p = g_pressed;
 	g_pressed &= ~p;
 	return p;
+}
+
+void input_rumble(uint8_t left, uint8_t right)
+{
+	if(g_pad < 0)
+		return;
+	OrbisPadVibeParam v = { .lgMotor = left, .smMotor = right };
+	scePadSetVibration(g_pad, &v);
+}
+
+void input_lightbar(uint8_t r, uint8_t g, uint8_t b)
+{
+	if(g_pad < 0)
+		return;
+	OrbisPadColor c = { .r = r, .g = g, .b = b, .a = 0xff };
+	scePadSetLightBar(g_pad, &c);
+}
+
+void input_motion_reset(void)
+{
+	g_motion_reset = true;
+}
+
+// 04.05: PS5 games vibrate through DualSense haptics, an audio stream (stereo int16, 3 kHz), not through
+// rumble events. As chiaki-ng does for non-DualSense pads (streamsession.cpp PushHapticsFrame, "Normal"):
+// mean |amplitude| * 2 per channel, below HAPTIC_MIN is nothing, the top byte drives the motor.
+// input_thread stops the motors once frames stop coming.
+#define HAPTIC_MIN 100
+void input_haptics_frame(const uint8_t *buf, size_t size)
+{
+	size_t n = size / 4;
+	if(!n || g_pad < 0)
+		return;
+	uint32_t suml = 0, sumr = 0;
+	for(size_t i = 0; i < n; i++)
+	{
+		int16_t l, r;
+		memcpy(&l, buf + i * 4, 2);
+		memcpy(&r, buf + i * 4 + 2, 2);
+		suml += (uint32_t)(l < 0 ? -l : l) * 2;
+		sumr += (uint32_t)(r < 0 ? -r : r) * 2;
+	}
+	uint32_t left = suml / n, right = sumr / n;
+	left = left > HAPTIC_MIN ? left : 0;
+	right = right > HAPTIC_MIN ? right : 0;
+	if(!left && !right)
+		return;
+	left = left > 0xffff ? 0xffff : left;
+	right = right > 0xffff ? 0xffff : right;
+	// 8-bit motors: keep any felt vibration at least 1
+	uint8_t lg = (uint8_t)(left >> 8), sm = (uint8_t)(right >> 8);
+	if(left && !lg) lg = 1;
+	if(right && !sm) sm = 1;
+	static uint32_t frames;
+	if(frames++ < 3)
+		logf_("input: haptics %zu bytes -> motors %u/%u", size, lg, sm);
+	input_rumble(lg, sm);
+	g_haptic_us = sceKernelGetProcessTime();
+	g_haptic_on = true;
 }

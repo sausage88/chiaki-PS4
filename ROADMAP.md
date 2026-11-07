@@ -82,6 +82,14 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   Under the system caps, `sceAudioOutOpen` for the logged-in user is `0x809b0001`; the SYSTEM user `0xFF`
   opens (the reverse of Lumen's game-caps advice). Log: 1 underrun and 704 samples dropped while starting.
 
+- **04.05 verified** (2026-11-07): gyro and vibration work (owner: "все хорошо"). `scePadSetMotionSensorState`
+  on; chiaki's orientation tracker (Madgwick) on top of the DS4's gyro (rad/s) and accel (g). **OpenOrbis'
+  `OrbisPadData` names `vel` and `acell` the wrong way round**: `vel` is the accelerometer (at rest it reads
+  (0, 1, 0)), `acell` the gyro (04.03 → 04.04). Vibration: PS5 games send DualSense haptics (stereo int16 PCM
+  at 3 kHz), not rumble events, so the session presents itself as a DualSense (`enable_dualsense`) and
+  `input_haptics_frame` turns the mean amplitude per channel into the DS4 motors, as chiaki-ng's
+  `PushHapticsFrame` does; motors off 60 ms after the last frame. The PS5's light bar colour goes to the DS4.
+
 ## Rungs
 
 1. **00.0x: discovery and network.** Confirm that the PS4 broadcast reaches the PS5 Pro and the reply comes back.
