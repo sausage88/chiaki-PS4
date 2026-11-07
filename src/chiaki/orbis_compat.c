@@ -1,4 +1,6 @@
 #include "orbis_compat.h"
+#undef fcntl // this file calls the real one (chiakips4_fcntl falls back to us)
+#include "dns.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -90,7 +92,9 @@ int chiakips4_getaddrinfo(const char *node, const char *service, const struct ad
 {
 	struct in_addr a;
 	int family = hints ? hints->ai_family : AF_UNSPEC;
-	if(node && (family == AF_INET || family == AF_UNSPEC) && inet_pton(AF_INET, node, &a) == 1)
+	// 06.01: names go to our own DNS client (dns.c), not to the console's resolver, which blocks Sony
+	if(node && (family == AF_INET || family == AF_UNSPEC)
+		&& (inet_pton(AF_INET, node, &a) == 1 || chiakips4_dns_resolve(node, &a)))
 	{
 		OrbisAddrinfo *o = calloc(1, sizeof(*o));
 		if(!o)
@@ -168,4 +172,22 @@ int chiakips4_socket_set_nonblock(int sock, int nonblock)
 	}
 	logf_("nonblock: all failed: fcntl errno %d, SO_NBIO %#x, FIONBIO errno %d", e1, r2, e3);
 	return -1;
+}
+
+#include <stdarg.h>
+
+int chiakips4_fcntl(int fd, int cmd, ...)
+{
+	va_list ap;
+	va_start(ap, cmd);
+	long arg = va_arg(ap, long);
+	va_end(ap);
+	int r = fcntl(fd, cmd, arg);
+	if(r != -1)
+		return r;
+	if(cmd == F_GETFL)
+		return 0; // nothing known: callers OR in O_NONBLOCK and set it back
+	if(cmd == F_SETFL && chiakips4_socket_set_nonblock(fd, (arg & O_NONBLOCK) != 0) == 0)
+		return 0;
+	return r;
 }

@@ -10,8 +10,8 @@
 bool display_init(void);
 const char *display_backend(void);
 
-// One frame: the video if show_video and a frame is decoded, else a status colour with one white bar
-// per host. Returns whether the video was drawn.
-bool display_frame(uint8_t r, uint8_t g, uint8_t b, int bars, bool show_video);
+// One frame: the video if show_video and a frame is decoded, else the menu canvas (RGBA, ui_w x ui_h;
+// re-uploaded when ui_dirty). Returns whether the video was drawn.
+bool display_frame(const uint32_t *ui, int ui_w, int ui_h, bool ui_dirty, bool show_video);
 
 #endif

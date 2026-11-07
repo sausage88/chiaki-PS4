@@ -156,3 +156,41 @@ void regist_poll(ChiakiLog *log, const char *host_addr, const char *host_name, C
 	else
 		g_started = true;
 }
+
+int regist_list(RegHost *out, int max)
+{
+	FILE *f = fopen(CHIAKIPS4_HOSTS, "r");
+	if(!f)
+		return 0;
+	int n = 0, cur = -1;
+	char line[256];
+	while(fgets(line, sizeof(line), f))
+	{
+		line[strcspn(line, "\r\n")] = '\0';
+		if(!strncmp(line, "host_addr=", 10))
+		{
+			cur = -1;
+			for(int i = 0; i < n; i++)
+				if(!strcmp(out[i].addr, line + 10))
+					cur = i;
+			if(cur < 0 && n < max)
+			{
+				cur = n++;
+				memset(&out[cur], 0, sizeof(out[cur]));
+				snprintf(out[cur].addr, sizeof(out[cur].addr), "%s", line + 10);
+			}
+		}
+		else if(cur >= 0 && !strncmp(line, "host_name=", 10))
+			snprintf(out[cur].name, sizeof(out[cur].name), "%s", line + 10);
+		else if(cur >= 0 && !strncmp(line, "target=", 7))
+			out[cur].target = atoi(line + 7);
+	}
+	fclose(f);
+	return n;
+}
+
+void regist_reset(void)
+{
+	if(g_state != REGIST_RUNNING)
+		g_state = REGIST_IDLE;
+}

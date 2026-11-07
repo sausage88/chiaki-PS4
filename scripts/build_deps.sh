@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cross-build chiaki-lib's static deps for Orbis into build/deps/prefix (cmake/orbis.cmake).
-# LAN stage: mbedtls 2.28 + opus. curl / json-c / libevent / miniupnpc join at rung 06 (PSN).
+# mbedtls 2.28 + opus; 06.01: curl (HTTPS over mbedtls) + json-c for the PSN sign-in and holepunch.
 #   build_deps.sh            # build what is missing
 #   build_deps.sh --force    # rebuild everything
 set -euo pipefail
@@ -32,5 +32,23 @@ cmake_dep mbedtls "$root/third_party/mbedtls" lib/libmbedcrypto.a \
 cmake_dep opus "$root/third_party/opus" lib/libopus.a \
 	-DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_INSTALL_CMAKE_CONFIG_MODULE=OFF \
 	-DOPUS_X86_MAY_HAVE_SSE4_1=OFF -DOPUS_X86_MAY_HAVE_AVX2=OFF -DOPUS_DISABLE_INTRINSICS=OFF
+
+# 06.01: curl, HTTP(S) only, TLS from our mbedtls. Force-included orbis_compat.h routes its getaddrinfo to ours
+# (chiakips4_getaddrinfo: numeric hosts, and names through our own DNS client: the console's DNS blocks Sony).
+compat="-include $root/src/chiaki/orbis_compat.h"
+cmake_dep curl "$root/third_party/chiaki-ng/third-party/curl" lib/libcurl.a \
+	-DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF -DBUILD_LIBCURL_DOCS=OFF \
+	-DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF \
+	-DCURL_USE_MBEDTLS=ON -DCURL_USE_OPENSSL=OFF -DMBEDTLS_INCLUDE_DIR="$prefix/include" \
+	-DMBEDTLS_LIBRARY="$prefix/lib/libmbedtls.a" -DMBEDX509_LIBRARY="$prefix/lib/libmbedx509.a" \
+	-DMBEDCRYPTO_LIBRARY="$prefix/lib/libmbedcrypto.a" \
+	-DHTTP_ONLY=ON -DCURL_DISABLE_LDAP=ON -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF \
+	-DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF -DENABLE_THREADED_RESOLVER=OFF \
+	-DHAVE__FSEEKI64=OFF -DHAVE_STROPTS_H=OFF -DHAVE_EVENTFD=OFF -DENABLE_IPV6=OFF -DENABLE_UNIX_SOCKETS=OFF -DCURL_CA_BUNDLE=none -DCURL_CA_PATH=none -DCURL_DISABLE_NETRC=ON \
+	-DCMAKE_C_FLAGS="-fPIC -funwind-tables -D__PS4__ -D__ORBIS__ -DSOL_IP=0 $compat"
+
+cmake_dep json-c "$root/third_party/json-c" lib/libjson-c.a \
+	-DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_TESTING=OFF -DBUILD_APPS=OFF -DDISABLE_EXTRA_LIBS=ON \
+	-DCMAKE_C_FLAGS="-fPIC -funwind-tables -D__PS4__ -D__ORBIS__"
 
 echo "[deps] done → $prefix"

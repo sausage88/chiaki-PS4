@@ -7,3 +7,8 @@ sce_sys/about/
 sce_module/
 local.env
 _boot_latest.log
+/cacert.pem
+/*.ttf
+tools/menu_preview/menu_preview
+tools/menu_preview/*.o
+tools/menu_preview/*.png

@@ -31,5 +31,15 @@ bool regist_host_known(const char *host_addr);
 void regist_poll(ChiakiLog *log, const char *host_addr, const char *host_name, ChiakiTarget target);
 
 RegistState regist_state(void);
+void regist_reset(void); // 06.02: back to IDLE before a new attempt (not while one runs)
+
+// 06.02: the linked consoles in hosts.txt (a later block for an address wins). -> the count.
+typedef struct
+{
+	char addr[64];
+	char name[64];
+	int target;
+} RegHost;
+int regist_list(RegHost *out, int max);
 
 #endif

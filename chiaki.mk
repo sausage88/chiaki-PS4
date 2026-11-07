@@ -48,11 +48,16 @@ CHIAKI_CFLAGS := $(filter-out -Wall,$(CFLAGS)) $(CHIAKI_INCS) -w -include src/ch
 	-DCHIAKI_LIB_ENABLE_MBEDTLS -DPB_C99_STATIC_ASSERT \
 	-DCHIAKI_VERSION_MAJOR=1 -DCHIAKI_VERSION_MINOR=10 -DCHIAKI_VERSION_PATCH=0 -DCHIAKI_VERSION='"1.10.0-ps4"'
 
-CHIAKI_LIBS := build/libchiaki.a $(DEPS)/lib/libmbedtls.a $(DEPS)/lib/libmbedx509.a $(DEPS)/lib/libmbedcrypto.a \
+CHIAKI_LIBS := build/libchiaki.a $(DEPS)/lib/libcurl.a $(DEPS)/lib/libjson-c.a $(DEPS)/lib/libmbedtls.a $(DEPS)/lib/libmbedx509.a $(DEPS)/lib/libmbedcrypto.a \
 	$(DEPS)/lib/libopus.a
 
-$(DEPS)/lib/libmbedcrypto.a $(DEPS)/lib/libopus.a: scripts/build_deps.sh cmake/orbis.cmake cmake/mbedtls_orbis_config.h
+# 06.03: one stamp for every lib build_deps.sh makes: as separate targets of one recipe, -j ran the script
+# several times at once (and they broke each other's cmake trees)
+DEPS_LIBS := $(DEPS)/lib/libmbedcrypto.a $(DEPS)/lib/libopus.a $(DEPS)/lib/libcurl.a $(DEPS)/lib/libjson-c.a
+$(DEPS_LIBS): $(DEPS)/.stamp
+$(DEPS)/.stamp: scripts/build_deps.sh cmake/orbis.cmake cmake/mbedtls_orbis_config.h src/chiaki/orbis_compat.h
 	scripts/build_deps.sh
+	touch $@
 
 # config.h from lib/config.h.in: Opus on, no FFmpeg / Pi decoders.
 $(GEN)/chiaki/config.h: $(CHIAKI)/lib/config.h.in chiaki.mk
@@ -89,10 +94,15 @@ build/libchiaki.a: $(CHIAKI_OBJS)
 # build/deps/pacbrew; nothing is rebuilt.
 PACBREW_SYSROOT ?= $(HOME)/repositories/lumen/third_party/pacbrew/sysroot
 PACBREW         := build/deps/pacbrew
-FFMPEG_LIBS     := $(PACBREW)/lib/libswscale.a $(PACBREW)/lib/libavcodec.a $(PACBREW)/lib/libswresample.a $(PACBREW)/lib/libavutil.a $(PACBREW)/lib/libz.a
+# 06.02: FreeType (+ the libpng / libbz2 it was built with) for the menu's fonts, from the same sysroot
+FFMPEG_LIBS     := $(PACBREW)/lib/libswscale.a $(PACBREW)/lib/libavcodec.a $(PACBREW)/lib/libswresample.a $(PACBREW)/lib/libavutil.a \
+	$(PACBREW)/lib/libfreetype.a $(PACBREW)/lib/libpng16.a $(PACBREW)/lib/libbz2.a $(PACBREW)/lib/libz.a
 
-$(FFMPEG_LIBS): chiaki.mk
+# one stamp: the libraries as separate targets of one recipe ran it once each under -j (a race on rm -rf)
+$(FFMPEG_LIBS): $(PACBREW)/.stamp
+$(PACBREW)/.stamp: chiaki.mk
 	@test -f $(PACBREW_SYSROOT)/lib/libavcodec.a || { echo "PACBREW_SYSROOT=$(PACBREW_SYSROOT): no libavcodec.a (Lumen's third_party/pacbrew/sysroot)"; exit 1; }
 	rm -rf $(PACBREW) && mkdir -p $(PACBREW)/lib $(PACBREW)/include
-	cp $(addprefix $(PACBREW_SYSROOT)/lib/,libswscale.a libavcodec.a libswresample.a libavutil.a libz.a) $(PACBREW)/lib/
-	cp -R $(addprefix $(PACBREW_SYSROOT)/include/,libavcodec libavutil libswscale zlib.h zconf.h) $(PACBREW)/include/
+	cp $(addprefix $(PACBREW_SYSROOT)/lib/,libswscale.a libavcodec.a libswresample.a libavutil.a libfreetype.a libpng16.a libbz2.a libz.a) $(PACBREW)/lib/
+	cp -R $(addprefix $(PACBREW_SYSROOT)/include/,libavcodec libavutil libswscale freetype2 zlib.h zconf.h) $(PACBREW)/include/
+	touch $@

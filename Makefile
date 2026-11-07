@@ -5,7 +5,7 @@
 #   make account-id    → PSN AccountID (once; put it in local.env as CHIAKI_ACCOUNT_ID)
 #   make regist PIN=…  → register with the PS5 while the app runs
 
-VERSION    := 05.16
+VERSION    := 06.05
 TITLE      := chiaki PS4
 TITLE_ID   := CHKI00001
 CONTENT_ID := IV0000-CHKI00001_00-CHIAKIPS40000000
@@ -46,7 +46,8 @@ LDFLAGS := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
 	-lSceNet -lSceNetCtl -lSceRandom -lSceSystemService -lkernel -lc -lc++ -lpthread -lm
 
 SRCS := $(wildcard src/*.c)
-OBJS := $(patsubst src/%.c,$(INTDIR)/%.o,$(SRCS))
+CXXSRCS := $(wildcard src/*.cpp) $(wildcard src/ui/*.cpp) # 06.02: the menu (C++, from the HL2 port)
+OBJS := $(patsubst src/%.c,$(INTDIR)/%.o,$(SRCS)) $(patsubst src/%.cpp,$(INTDIR)/%.o,$(CXXSRCS)) $(INTDIR)/qrcodegen.o
 LIBMODULES := sce_module/libc.prx sce_module/libSceFios2.prx
 
 all: $(PKG_NAME)
@@ -57,7 +58,19 @@ $(INTDIR):
 	mkdir -p $@
 
 $(INTDIR)/%.o: src/%.c Makefile | $(INTDIR)
-	$(CC) $(CFLAGS) $(CHIAKI_INCS) -I$(PACBREW)/include -DCHIAKI_LIB_ENABLE_MBEDTLS -c $< -o $@
+	$(CC) $(CFLAGS) $(CHIAKI_INCS) -I$(PACBREW)/include -Ithird_party/qrcodegen -DCHIAKI_LIB_ENABLE_MBEDTLS -c $< -o $@
+
+CXX := $(patsubst %clang,%clang++,$(CC))
+CXXFLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -std=c++17 -fno-exceptions -fno-rtti \
+	-isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include/c++/v1 -isystem $(TOOLCHAIN)/include -Isrc -Ithird_party \
+	-I$(PACBREW)/include/freetype2 -D__PS4__ -D__ORBIS__
+
+$(INTDIR)/%.o: src/%.cpp src/menu.h $(wildcard src/ui/*.h) Makefile $(FFMPEG_LIBS) | $(INTDIR)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(INTDIR)/qrcodegen.o: third_party/qrcodegen/qrcodegen.c | $(INTDIR)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJS): $(GEN)/chiaki/config.h $(GEN)/takion.pb.h $(FFMPEG_LIBS)
 
@@ -65,6 +78,12 @@ eboot.bin: $(OBJS) $(CHIAKI_LIBS) $(FFMPEG_LIBS) Makefile
 	$(LD) $(OBJS) $(CHIAKI_LIBS) $(FFMPEG_LIBS) -o $(INTDIR)/eboot.elf $(LDFLAGS)
 	$(CDIRBIN)/$(FSELF) -in=$(INTDIR)/eboot.elf -out=$(INTDIR)/eboot.oelf --eboot eboot.bin --paid 0x3800000000000011 \
 		--authinfo $(AUTHINFO)
+
+cacert.pem: assets/cacert.pem
+	cp -f $< $@
+
+%.ttf: assets/fonts/%.ttf
+	cp -f $< $@
 
 sce_sys/about/right.sprx sce_module/%.prx:
 	mkdir -p $(dir $@)
@@ -87,7 +106,11 @@ sce_sys/param.sfo: Makefile
 	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(TITLE_ID)'
 	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'
 
-PKG_FILES := eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx $(LIBMODULES)
+# 06.01: cacert.pem: the Mozilla roots (from macOS /etc/ssl/cert.pem) for curl's TLS to Sony, at /app0/cacert.pem
+# 06.02: the menu's fonts (GamepadUI's: DIN 1451 alt, Noto Sans under the SIL OFL) in /app0. In the PKG's root:
+# create-gp4 writes no directory entries, and PkgTool cannot place a file in a missing directory.
+FONTS := din1451alt.ttf notosans-regular.ttf
+PKG_FILES := eboot.bin cacert.pem $(FONTS) sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx $(LIBMODULES)
 
 pkg.gp4: $(PKG_FILES)
 	$(CDIRBIN)/create-gp4 -out $@ --content-id=$(CONTENT_ID) --files "$(PKG_FILES)"
@@ -113,6 +136,6 @@ account-id: $(VENV)/bin/python
 	$(VENV)/bin/python $(CHIAKI)/scripts/psn-account-id.py
 
 clean:
-	rm -rf $(INTDIR) eboot.bin pkg.gp4 $(CONTENT_ID).pkg $(PKG_NAME) sce_sys/param.sfo sce_sys/about sce_module
+	rm -rf $(INTDIR) eboot.bin cacert.pem *.ttf pkg.gp4 $(CONTENT_ID).pkg $(PKG_NAME) sce_sys/param.sfo sce_sys/about sce_module
 
 .PHONY: all upload fetch-log regist account-id clean

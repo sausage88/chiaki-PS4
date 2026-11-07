@@ -13,6 +13,7 @@
 
 #include "video.h"
 
+
 void logf_(const char *fmt, ...);
 
 #define SCREEN_W 1920
@@ -48,7 +49,8 @@ static OrbisPglWindow g_win;
 static GLuint g_yuv_prog, g_tex_y, g_tex_u, g_tex_v;
 static GLint g_yuv_a_pos;
 // Path B: no compiler. swscale converts to RGBA on the CPU; the system's precompiled texmap shader draws it.
-static GLuint g_rgb_prog, g_tex_rgba;
+static GLuint g_rgb_prog, g_tex_rgba, g_tex_ui;
+static int g_ui_w, g_ui_h;
 static GLint g_rgb_u_model, g_rgb_u_proj, g_rgb_u_texmat, g_rgb_u_samp, g_rgb_u_opacity, g_rgb_a_vertex;
 static struct SwsContext *g_sws;
 static uint8_t *g_rgba;
@@ -253,21 +255,21 @@ static bool pgl_init(void)
 	if(!pgl_egl())
 		return false;
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	// 06.02: the menu is an RGBA texture drawn by the system's texmap shader, whatever the video takes
+	if(!pgl_rgb_program())
+		return false;
+	g_tex_rgba = new_tex();
+	g_tex_ui = new_tex();
 	if(pgl_yuv_program())
 	{
 		g_tex_y = new_tex();
 		g_tex_u = new_tex();
 		g_tex_v = new_tex();
 		logf_("display: piglet, YUV converted on the GPU");
-		return true;
 	}
-	if(pgl_rgb_program())
-	{
-		g_tex_rgba = new_tex();
+	else
 		logf_("display: piglet, YUV converted by swscale (no shader compiler)");
-		return true;
-	}
-	return false;
+	return true;
 }
 
 static void pgl_rect(int x, int y, int w, int h, float r, float g, float b)
@@ -323,6 +325,8 @@ static void pgl_upload(const uint8_t *yuv, int w, int h)
 	g_tex_h = h;
 }
 
+static void pgl_draw_rgba(GLuint tex);
+
 static void pgl_draw_video(void)
 {
 	glViewport(0, 0, SCREEN_W, SCREEN_H);
@@ -342,7 +346,12 @@ static void pgl_draw_video(void)
 		glActiveTexture(GL_TEXTURE0);
 		return;
 	}
-	// texmap: unit quad scaled to the screen in pixels (Lumen's piglet_gfx.c draw_tex)
+	pgl_draw_rgba(g_tex_rgba);
+}
+
+// texmap: unit quad scaled to the screen in pixels (Lumen's piglet_gfx.c draw_tex)
+static void pgl_draw_rgba(GLuint tex)
+{
 	static const GLfloat v[] = { 0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0 };
 	float model[16] = { 0 }, proj[16] = { 0 }, tmat[16] = { 0 };
 	model[0] = SCREEN_W; model[5] = SCREEN_H; model[10] = model[15] = 1;
@@ -356,7 +365,7 @@ static void pgl_draw_video(void)
 	glVertexAttribPointer(g_rgb_a_vertex, 4, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), v);
 	glEnableVertexAttribArray(g_rgb_a_vertex);
 	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_2D, g_tex_rgba);
+	glBindTexture(GL_TEXTURE_2D, tex);
 	glUniform1i(g_rgb_u_samp, 0);
 	glDrawArrays(GL_TRIANGLES, 0, 6);
 }
@@ -377,51 +386,47 @@ const char *display_backend(void)
 	return g_pgl ? (g_yuv_prog ? "piglet-yuv" : "piglet-swscale") : "none";
 }
 
-bool display_frame(uint8_t r, uint8_t g, uint8_t b, int bars, bool show_video)
+bool display_frame(const uint32_t *ui, int ui_w, int ui_h, bool ui_dirty, bool show_video)
 {
+	if(!g_pgl)
+		return false;
 	const uint8_t *yuv;
 	int w, h;
 	bool fresh = false, video = false;
 	double t0 = now_ms();
 	if(show_video && video_frame_lock(&yuv, &w, &h, &fresh))
 	{
-		if(g_pgl)
-		{
-			if(fresh || w != g_tex_w || h != g_tex_h)
-				pgl_upload(yuv, w, h);
-			video = true;
-		}
+		if(fresh || w != g_tex_w || h != g_tex_h)
+			pgl_upload(yuv, w, h);
+		video = true;
 		video_frame_unlock();
 	}
-	if(g_pgl)
+	glViewport(0, 0, SCREEN_W, SCREEN_H);
+	if(video)
+		pgl_draw_video();
+	else if(ui)
 	{
-		if(video)
-			pgl_draw_video();
-		else
+		// 06.02: the menu canvas, uploaded only when it changed
+		glBindTexture(GL_TEXTURE_2D, g_tex_ui);
+		if(ui_w != g_ui_w || ui_h != g_ui_h)
 		{
-			glViewport(0, 0, SCREEN_W, SCREEN_H);
-			pgl_rect(0, 0, SCREEN_W, SCREEN_H, r / 255.f, g / 255.f, b / 255.f);
-			for(int i = 0; i < bars; i++)
-				pgl_rect(160, 160 + i * 90, 600, 60, 1, 1, 1);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ui_w, ui_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, ui);
+			g_ui_w = ui_w;
+			g_ui_h = ui_h;
 		}
-		if(video && fresh)
-			video_note_upload(now_ms() - t0);
-		// 03.09: 03.08's main loop stopped after the first frames; time the swap for the first few
-		static uint32_t swaps;
-		double ts = now_ms();
-		if(swaps < 3)
-			logf_("display: swap %u ...", swaps);
-		EGLBoolean swapped = eglSwapBuffers(g_dpy, g_surf);
-		if(swaps < 3 || (swaps % 600) == 0)
-			logf_("display: swap %u took %.1f ms", swaps, now_ms() - ts);
-		swaps++;
-		if(!swapped)
-		{
-			static int warned;
-			if(!warned++)
-				logf_("display: eglSwapBuffers error %#x", eglGetError());
-		}
-		return video;
+		else if(ui_dirty)
+			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ui_w, ui_h, GL_RGBA, GL_UNSIGNED_BYTE, ui);
+		pgl_draw_rgba(g_tex_ui);
 	}
-	return false;
+	else
+		pgl_rect(0, 0, SCREEN_W, SCREEN_H, 0.06f, 0.07f, 0.1f);
+	if(video && fresh)
+		video_note_upload(now_ms() - t0);
+	if(!eglSwapBuffers(g_dpy, g_surf))
+	{
+		static int warned;
+		if(!warned++)
+			logf_("display: eglSwapBuffers error %#x", eglGetError());
+	}
+	return video;
 }

@@ -103,6 +103,21 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   booting, and the app stayed yellow); decoding drops the deblocking filter while it runs near the frame
   budget (04.09, not yet seen in a busy scene).
 
+- **06.04 verified** (2026-11-07): **linking from the phone**, no Mac. A menu in the HL2 port's GamepadUI look
+  (`src/ui/` copied from SourceEngine `ps4/source/orbis_menu_*`, `src/menu.cpp`; fonts in the PKG) lists the
+  consoles (the PS4 itself left out; nothing connects on its own). ✕ on one that is not linked shows a QR code
+  of a page served by the PS4 (`src/web.c`, port 8899): sign in to PSN there, paste Sony's redirect address
+  and the PS5's PIN; the PS4 trades the code for tokens over **curl + mbedtls** (Mozilla roots in
+  `/app0/cacert.pem`), gets the AccountID and links. Log: `psn: signed in, AccountID <AccountID>`,
+  `regist: OK`. The PSN refresh token is kept in `/data/chiakips4/psn.txt` for rung 06's remote play.
+  What it took:
+  - **our own DNS client** (`src/chiaki/dns.c`, 1.1.1.1 / 8.8.8.8 / 9.9.9.9) behind `chiakips4_getaddrinfo`:
+    the console's DNS (set in its network settings) blocks Sony, and stays that way for the system;
+  - musl's **`SOCK_NONBLOCK` (04000) is Linux's**: curl ORs it into `socket()`'s type and the kernel refuses
+    (every connect "failed after 0 ms"); `orbis_compat.h` undefines it, wraps `fcntl` (SO_NBIO fallback) and
+    curl is built without eventfd, `_fseeki64`, `stropts.h`;
+  - L3 + R3 held 1.5 s leaves a game for the menu.
+
 ## Rungs
 
 1. **00.0x: discovery and network.** Confirm that the PS4 broadcast reaches the PS5 Pro and the reply comes back.

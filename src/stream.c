@@ -18,6 +18,7 @@ static ChiakiSession g_session;
 static bool g_session_init;
 static bool g_ps5;
 static ChiakiOpusDecoder g_opus;
+static char g_quit[160];
 // input.c's thread sends controller states; stream_stop must not fini the session under it
 static ChiakiMutex g_session_mutex;
 static bool g_session_mutex_ok;
@@ -27,6 +28,7 @@ static uint64_t g_bytes;
 static int32_t g_lost;
 
 StreamState stream_state(void) { return g_state; }
+const char *stream_quit_reason(void) { return g_quit; }
 uint32_t stream_frames(void) { return g_frames; }
 
 static int unhex(const char *s, uint8_t *out, size_t n)
@@ -103,6 +105,8 @@ static void event_cb(ChiakiEvent *event, void *user)
 			logf_("stream: QUIT %s%s%s after %u frames, %llu bytes", chiaki_quit_reason_string(event->quit.reason),
 				event->quit.reason_str ? ": " : "", event->quit.reason_str ? event->quit.reason_str : "",
 				g_frames, (unsigned long long)g_bytes);
+			snprintf(g_quit, sizeof(g_quit), "%s%s%s", chiaki_quit_reason_string(event->quit.reason),
+				event->quit.reason_str ? ": " : "", event->quit.reason_str ? event->quit.reason_str : "");
 			g_state = STREAM_QUIT;
 			break;
 		case CHIAKI_EVENT_LOGIN_PIN_REQUEST:
@@ -206,6 +210,7 @@ bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h)
 	info.enable_idr_on_fec_failure = true;
 
 	g_frames = 0;
+	g_quit[0] = '\0';
 	g_bytes = 0;
 	g_lost = 0;
 	static bool video_ok;

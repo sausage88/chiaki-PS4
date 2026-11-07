@@ -34,6 +34,8 @@
 #include "input.h"
 #include "display.h"
 #include "audio.h"
+#include "web.h"
+#include "menu.h"
 
 #define LOG_DIR  "/data/chiakips4"
 #define LOG_PATH LOG_DIR "/boot.log"
@@ -71,31 +73,41 @@ typedef struct
 	char type[16];
 	char state[16];
 	ChiakiTarget target;
+	uint64_t seen_us; // 06.02: last answer (sceKernelGetProcessTime)
 } Host;
 
 static ChiakiMutex g_hosts_mutex;
 static Host g_hosts[MAX_HOSTS];
 static int g_host_count;
+static char g_own_ip[INET_ADDRSTRLEN]; // 06.02: the PS4's own Remote Play answers too; it is not listed
 
+// 06.02: an answer adds a console or refreshes its name/state, so the menu does not flicker; main prunes
+// consoles that stopped answering.
 static void discovery_cb(ChiakiDiscoveryHost *dh, void *user)
 {
 	(void)user;
-	if(!dh->host_addr)
+	if(!dh->host_addr || !strcmp(dh->host_addr, g_own_ip))
 		return;
 	chiaki_mutex_lock(&g_hosts_mutex);
-	int known = 0;
-	for(int i = 0; i < g_host_count; i++)
-		known |= !strcmp(g_hosts[i].addr, dh->host_addr);
-	if(!known && g_host_count < MAX_HOSTS)
+	Host *h = NULL;
+	for(int i = 0; i < g_host_count && !h; i++)
+		if(!strcmp(g_hosts[i].addr, dh->host_addr))
+			h = &g_hosts[i];
+	bool fresh = !h;
+	if(!h && g_host_count < MAX_HOSTS)
+		h = &g_hosts[g_host_count++];
+	if(h)
 	{
-		Host *h = &g_hosts[g_host_count++];
+		const char *state = chiaki_discovery_host_state_string(dh->state);
+		if(fresh || strcmp(h->state, state))
+			logf_("discovery: %s %s \"%s\" %s fw=%s", dh->host_type ? dh->host_type : "?", dh->host_addr,
+				dh->host_name ? dh->host_name : "?", state, dh->system_version ? dh->system_version : "?");
 		snprintf(h->addr, sizeof(h->addr), "%s", dh->host_addr);
 		snprintf(h->name, sizeof(h->name), "%s", dh->host_name ? dh->host_name : "?");
 		snprintf(h->type, sizeof(h->type), "%s", dh->host_type ? dh->host_type : "?");
-		snprintf(h->state, sizeof(h->state), "%s", chiaki_discovery_host_state_string(dh->state));
+		snprintf(h->state, sizeof(h->state), "%s", state);
 		h->target = chiaki_discovery_host_system_version_target(dh);
-		logf_("discovery: %s %s \"%s\" %s fw=%s", h->type, h->addr, h->name, h->state,
-			dh->system_version ? dh->system_version : "?");
+		h->seen_us = sceKernelGetProcessTime();
 	}
 	chiaki_mutex_unlock(&g_hosts_mutex);
 }
@@ -251,6 +263,7 @@ int main(void)
 			inet_ntop(AF_INET, &((struct sockaddr_in *)ifa->ifa_broadaddr)->sin_addr, b, sizeof(b));
 			chiakips4_freeifaddrs(ifa);
 		}
+		snprintf(g_own_ip, sizeof(g_own_ip), "%s", a);
 		logf_("netctl: ip %s, broadcast %s", a, b);
 	}
 	chiaki_mutex_init(&g_hosts_mutex, false);
@@ -261,6 +274,10 @@ int main(void)
 	// 03.04: the pad is ours (scePad), not SDL's: input.c streams it to the host
 	input_init();
 	audio_init(); // 04.01
+	// 06.01: the phone page (PSN sign-in + PIN); its address is the QR code of the link screen
+	web_start();
+	// 06.02: the screens: the HL2 port's GamepadUI-style painter, fonts shipped in the PKG
+	bool menu_ok = menu_init("/app0");
 
 	ChiakiDiscovery disc;
 	ChiakiDiscoveryThread disc_thread;
@@ -276,122 +293,254 @@ int main(void)
 	else
 		logf_("discovery: start failed: %s", chiaki_error_string(err));
 
-	// Screen: dark blue = nothing found, green = a PS5 answered, yellow = only PS4s, red = chiaki-lib
-	// failed. Registration (02.01): purple = running, cyan = the PS5 is registered, orange = it failed.
-	// Cross rescans.
-	bool ps5_known = false;
-	// 03.01: once the PS5 is registered, wake it if needed and start a session on our own
-	bool want_stream = true, stream_started = false, woke = false;
+	// 06.02: no connecting on our own any more: the menu lists the consoles and the user picks one.
+	enum { APP_MENU, APP_LINK, APP_WAKE, APP_CONNECT, APP_STREAM } app = APP_MENU;
+	int sel = 0;
+	Host target;               // the console being linked / woken / connected
+	memset(&target, 0, sizeof(target));
 	StreamHost shost;
+	uint64_t deadline = 0, chord_since = 0, last_srch = 0;
+	char notice_head[64] = "", notice_line[128] = "";
+	MenuModel model;
 	for(uint32_t frame = 0;; frame++)
 	{
-		// Our menu keys, only while no session is up (then every button goes to the host):
-		// Triangle (re)starts the session, Circle stops it, Cross rescans.
-		uint32_t pressed = input_take_pressed();
-		if(stream_state() != STREAM_CONNECTED)
+		uint64_t now = sceKernelGetProcessTime();
+		uint32_t pressed = input_take_pressed(), held = input_held();
+		if(app == APP_STREAM)
+			pressed = 0; // every button is the host's
+
+		// discovery upkeep: ask every 2 s outside a session, forget consoles silent for 7 s
+		if(disc_ok && app != APP_STREAM && now - last_srch > 2000000)
 		{
-			if(pressed & INPUT_TRIANGLE)
-				want_stream = true, stream_started = false;
-			if(pressed & INPUT_CIRCLE)
-			{
-				want_stream = false;
-				stream_stop();
-			}
-			if(disc_ok && (pressed & INPUT_CROSS))
-			{
-				chiaki_mutex_lock(&g_hosts_mutex);
-				g_host_count = 0;
-				chiaki_mutex_unlock(&g_hosts_mutex);
-				send_srch(&disc);
-			}
+			send_srch(&disc);
+			last_srch = now;
 		}
 		chiaki_mutex_lock(&g_hosts_mutex);
-		int count = g_host_count, ps5 = 0;
-		Host ps5_host;
-		for(int i = 0; i < count; i++)
-			if(!ps5 && !strcmp(g_hosts[i].type, "PS5"))
-			{
-				ps5 = 1;
-				ps5_host = g_hosts[i];
-			}
+		for(int i = 0; i < g_host_count;)
+			if(app != APP_STREAM && now - g_hosts[i].seen_us > 7000000)
+				g_hosts[i] = g_hosts[--g_host_count];
+			else
+				i++;
+		int count = g_host_count;
+		Host hosts[MAX_HOSTS];
+		memcpy(hosts, g_hosts, sizeof(Host) * (size_t)count);
 		chiaki_mutex_unlock(&g_hosts_mutex);
-		// once a second: is the PS5 in hosts.txt, and is there a regist.txt from the Mac
-		if(frame < 3 || frame % 600 == 0)
-			logf_("loop: frame %u, ps5 %d", frame, ps5);
-		if(ps5 && frame % 60 == 0)
-		{
-			regist_poll(&g_chiaki_log, ps5_host.addr, ps5_host.name, ps5_host.target);
-			bool known = regist_host_known(ps5_host.addr);
-			if(known && !ps5_known)
-				logf_("regist: %s is registered", ps5_host.addr);
-			ps5_known = known;
-		}
-		if(ps5 && ps5_known && want_stream && !stream_started && frame % 60 == 30)
-		{
-			if(!stream_host_load(ps5_host.addr, &shost))
+		// stable order: by address
+		for(int i = 1; i < count; i++)
+			for(int j = i; j > 0 && strcmp(hosts[j - 1].addr, hosts[j].addr) > 0; j--)
 			{
-				logf_("stream: no keys for %s in hosts.txt", ps5_host.addr);
-				want_stream = false;
+				Host t = hosts[j];
+				hosts[j] = hosts[j - 1];
+				hosts[j - 1] = t;
 			}
-			else if(strcmp(ps5_host.state, "ready"))
-			{
-				if(!woke)
+		RegHost linked[MENU_MAX_CONSOLES];
+		int nlinked = (frame % 30 == 0 || frame < 2) ? regist_list(linked, MENU_MAX_CONSOLES) : -1;
+		static RegHost linked_cache[MENU_MAX_CONSOLES];
+		static int nlinked_cache;
+		if(nlinked >= 0)
+		{
+			memcpy(linked_cache, linked, sizeof(linked));
+			nlinked_cache = nlinked;
+		}
+		bool is_linked[MAX_HOSTS] = { false };
+		for(int i = 0; i < count; i++)
+			for(int k = 0; k < nlinked_cache; k++)
+				is_linked[i] |= !strcmp(linked_cache[k].addr, hosts[i].addr);
+		if(sel >= count)
+			sel = count ? count - 1 : 0;
+		const Host *now_target = NULL; // the target's latest answer
+		for(int i = 0; i < count; i++)
+			if(!strcmp(hosts[i].addr, target.addr))
+				now_target = &hosts[i];
+
+		switch(app)
+		{
+			case APP_MENU:
+				if((pressed & INPUT_UP) && sel > 0)
+					sel--;
+				if((pressed & INPUT_DOWN) && sel + 1 < count)
+					sel++;
+				if(pressed & INPUT_TRIANGLE)
 				{
-					ChiakiErrorCode werr = chiaki_discovery_wakeup(&g_chiaki_log, &disc, ps5_host.addr,
-						stream_host_credential(&shost), shost.ps5);
-					logf_("stream: %s is %s, wakeup: %s", ps5_host.addr, ps5_host.state, chiaki_error_string(werr));
-					woke = true;
+					chiaki_mutex_lock(&g_hosts_mutex);
+					g_host_count = 0;
+					chiaki_mutex_unlock(&g_hosts_mutex);
+					send_srch(&disc);
+					last_srch = now;
+				}
+				if((pressed & INPUT_CROSS) && count)
+				{
+					target = hosts[sel];
+					notice_head[0] = notice_line[0] = '\0';
+					if(!is_linked[sel])
+					{
+						regist_reset();
+						app = APP_LINK;
+					}
+					else if(!stream_host_load(target.addr, &shost))
+						snprintf(notice_head, sizeof(notice_head), "No keys for %s", target.name);
+					else if(strcmp(target.state, "ready"))
+					{
+						ChiakiErrorCode werr = chiaki_discovery_wakeup(&g_chiaki_log, &disc, target.addr,
+							stream_host_credential(&shost), shost.ps5);
+						logf_("menu: wake %s (%s): %s", target.name, target.state, chiaki_error_string(werr));
+						deadline = now + 60000000;
+						app = APP_WAKE;
+					}
+					else
+					{
+						stream_start(&g_chiaki_log, target.addr, &shost);
+						app = APP_CONNECT;
+					}
+				}
+				break;
+			case APP_LINK:
+				if(frame % 60 == 0 && now_target)
+					regist_poll(&g_chiaki_log, now_target->addr, now_target->name, now_target->target);
+				if(regist_state() == REGIST_OK && regist_host_known(target.addr))
+				{
+					snprintf(notice_head, sizeof(notice_head), "Linked");
+					snprintf(notice_line, sizeof(notice_line), "%s is ready to play", target.name);
+					regist_reset();
+					app = APP_MENU;
+				}
+				if(pressed & INPUT_CIRCLE)
+					app = APP_MENU;
+				break;
+			case APP_WAKE:
+				if(now_target && !strcmp(now_target->state, "ready"))
+				{
+					logf_("menu: %s is awake", target.name);
+					stream_start(&g_chiaki_log, target.addr, &shost);
+					app = APP_CONNECT;
+				}
+				else if(now > deadline)
+				{
+					snprintf(notice_head, sizeof(notice_head), "%s did not wake up", target.name);
+					snprintf(notice_line, sizeof(notice_line), "Is it in rest mode with Remote Play enabled?");
+					app = APP_MENU;
+				}
+				if(pressed & INPUT_CIRCLE)
+					app = APP_MENU;
+				break;
+			case APP_CONNECT:
+			case APP_STREAM:
+			{
+				StreamState ss = stream_state();
+				if(ss == STREAM_CONNECTED && app == APP_CONNECT)
+				{
+					app = APP_STREAM;
+					chord_since = 0;
+				}
+				// back to the menu: L3 + R3 held for 1.5 s while playing, Circle while connecting
+				bool chord = (held & INPUT_L3) && (held & INPUT_R3);
+				if(app == APP_STREAM && chord && !chord_since)
+					chord_since = now;
+				if(!chord)
+					chord_since = 0;
+				bool leave = (app == APP_STREAM && chord_since && now - chord_since > 1500000)
+					|| (app == APP_CONNECT && (pressed & INPUT_CIRCLE));
+				if(ss == STREAM_QUIT || leave)
+				{
+					if(ss == STREAM_QUIT && !leave)
+					{
+						snprintf(notice_head, sizeof(notice_head), "Disconnected from %s", target.name);
+						snprintf(notice_line, sizeof(notice_line), "%s", stream_quit_reason());
+					}
+					logf_("menu: leave %s (%s)", target.name, leave ? "user" : stream_quit_reason());
+					stream_stop();
+					app = APP_MENU;
+				}
+				break;
+			}
+		}
+
+		// the phone page shows the console being linked, else the first one listed
+		if(frame % 60 == 0)
+		{
+			WebStatus ws;
+			memset(&ws, 0, sizeof(ws));
+			const Host *wh = app == APP_LINK ? &target : (count ? &hosts[0] : NULL);
+			if(wh)
+			{
+				snprintf(ws.ps5_name, sizeof(ws.ps5_name), "%s", wh->name);
+				snprintf(ws.ps5_addr, sizeof(ws.ps5_addr), "%s", wh->addr);
+				for(int k = 0; k < nlinked_cache; k++)
+					ws.ps5_linked |= !strcmp(linked_cache[k].addr, wh->addr);
+			}
+			ws.regist = regist_state();
+			ws.streaming = app == APP_STREAM;
+			web_set_status(&ws);
+		}
+
+		// the screen
+		memset(&model, 0, sizeof(model));
+		snprintf(model.notice_head, sizeof(model.notice_head), "%s", notice_head);
+		snprintf(model.notice_line, sizeof(model.notice_line), "%s", notice_line);
+		if(app == APP_MENU)
+		{
+			model.screen = MENU_LIST;
+			model.n = count < MENU_MAX_CONSOLES ? count : MENU_MAX_CONSOLES;
+			model.sel = sel;
+			for(int i = 0; i < model.n; i++)
+			{
+				snprintf(model.console[i].name, sizeof(model.console[i].name), "%s", hosts[i].name);
+				snprintf(model.console[i].line, sizeof(model.console[i].line), "%s  /  %s  /  %s", hosts[i].type,
+					!strcmp(hosts[i].state, "ready") ? "On" : !strcmp(hosts[i].state, "standby") ? "Rest mode" : hosts[i].state,
+					is_linked[i] ? "Linked" : "Not linked");
+			}
+			for(int k = 0; k < nlinked_cache && model.nmissing < MENU_MAX_CONSOLES; k++)
+			{
+				bool seen = false;
+				for(int i = 0; i < count; i++)
+					seen |= !strcmp(hosts[i].addr, linked_cache[k].addr);
+				if(!seen)
+				{
+					MenuConsole *mc = &model.missing[model.nmissing++];
+					snprintf(mc->name, sizeof(mc->name), "%s", linked_cache[k].name[0] ? linked_cache[k].name : linked_cache[k].addr);
+					snprintf(mc->line, sizeof(mc->line), "linked, not on this network (%s)", linked_cache[k].addr);
 				}
 			}
-			else
-			{
-				stream_started = true;
-				stream_start(&g_chiaki_log, ps5_host.addr, &shost);
-			}
+			if(count)
+				snprintf(model.cross, sizeof(model.cross), "%s", !is_linked[sel] ? "Link"
+					: !strcmp(hosts[sel].state, "ready") ? "Connect" : "Wake up and connect");
 		}
-		// 05.09: until a session is up, ask again every 2 s. The host list keeps each console's first answer, so
-		// forget it first. 05.08: after the wakeup the PS5 missed the one search sent while it was booting, dropped
-		// out of the list, and nothing asked again (the old re-search ran only while it was listed).
-		if(disc_ok && want_stream && !stream_started && frame % 120 == 90 && !(ps5 && !strcmp(ps5_host.state, "ready")))
+		else if(app == APP_LINK)
 		{
-			chiaki_mutex_lock(&g_hosts_mutex);
-			g_host_count = 0;
-			chiaki_mutex_unlock(&g_hosts_mutex);
-			send_srch(&disc);
-		}
-		StreamState ss = stream_state();
-		uint32_t sframes = stream_frames();
-		RegistState rs = regist_state();
-		{
-			uint8_t cr, cg, cb;
-#define COLOR(r_, g_, b_) (cr = (r_), cg = (g_), cb = (b_))
-			// 03.01 stream: gray = connecting, connected = blue whose green pulses with every frame, magenta = quit
-			if(ss == STREAM_CONNECTING)
-				COLOR(0x50, 0x50, 0x50);
-			else if(ss == STREAM_CONNECTED)
-				COLOR(0x10, (uint8_t)(sframes * 8), 0xc0);
-			else if(ss == STREAM_QUIT)
-				COLOR(0xc0, 0x20, 0x80);
-			else if(rs == REGIST_RUNNING)
-				COLOR(0x60, 0x20, 0x90);
+			model.screen = MENU_LINK;
+			snprintf(model.title, sizeof(model.title), "Link %s", target.name);
+			snprintf(model.url, sizeof(model.url), "%s", web_url());
+			int l = 0;
+			snprintf(model.lines[l++], 160, "1. Scan the code with your phone (same Wi-Fi as this PS4).");
+			snprintf(model.lines[l++], 160, "2. On the page: sign in to PSN with the account that owns the %s.", target.type);
+			snprintf(model.lines[l++], 160, "3. On the %s: Settings > System > Remote Play > Link Device.", target.type);
+			snprintf(model.lines[l++], 160, "4. Type its PIN on the page and press Link.");
+			RegistState rs = regist_state();
+			if(rs == REGIST_RUNNING)
+				snprintf(model.lines[l++], 160, "Linking...");
 			else if(rs == REGIST_FAILED)
-				COLOR(0xd0, 0x60, 0x10);
-			else if(ps5 && (rs == REGIST_OK || ps5_known))
-				COLOR(0x10, 0x90, 0xa0);
-			else if(!disc_ok)
-				COLOR(0x90, 0x10, 0x10);
-			else if(ps5)
-				COLOR(0x10, 0x80, 0x30);
-			else if(count)
-				COLOR(0xa0, 0x90, 0x10);
-			else
-				COLOR(0x10, 0x18, 0x40);
-#undef COLOR
-			// 03.03: once frames decode, the picture replaces the status colours
-			display_frame(cr, cg, cb, count, ss == STREAM_CONNECTED);
+				snprintf(model.lines[l++], 160, "Linking failed: wrong or expired PIN? Get a new one and try again.");
+			else if(!now_target)
+				snprintf(model.lines[l++], 160, "(%s does not answer right now)", target.name);
 		}
-		// while streaming, drawing is the pace (Piglet: vsync); the 16 ms nap is only for the menu
-		sceKernelUsleep(stream_state() == STREAM_CONNECTED ? 1000 : 16000);
+		else if(app == APP_WAKE || app == APP_CONNECT)
+		{
+			model.screen = MENU_BUSY;
+			snprintf(model.title, sizeof(model.title), "%s", target.name);
+			snprintf(model.lines[0], 160, app == APP_WAKE ? "Waking up the console..." : "Connecting...");
+			if(app == APP_WAKE)
+				snprintf(model.lines[1], 160, "This takes up to a minute.");
+			else
+				snprintf(model.lines[1], 160, "In game: hold L3 + R3 to come back here.");
+		}
+		int uw = 0, uh = 0;
+		bool dirty = false;
+		const uint32_t *ui = (menu_ok && app != APP_STREAM) ? menu_paint(&model, &uw, &uh, &dirty) : NULL;
+		display_frame(ui, uw, uh, dirty, app == APP_STREAM);
+		if(frame < 2)
+			logf_("loop: frame %u, %d consoles", frame, count);
+		// while streaming, drawing is the pace; 16 ms in the menu
+		sceKernelUsleep(app == APP_STREAM ? 1000 : 16000);
 	}
 	return 0;
 }

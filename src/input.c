@@ -10,13 +10,14 @@
 #include <chiaki/controller.h>
 #include <chiaki/orientation.h>
 #include <chiaki/thread.h>
+#include <chiaki/base64.h>
 
 #include "stream.h"
 
 void logf_(const char *fmt, ...);
 
 static int g_pad = -1;
-static volatile uint32_t g_pressed;
+static volatile uint32_t g_pressed, g_held;
 static ChiakiThread g_thread;
 static volatile bool g_motion_reset;
 #define HAPTIC_HOLD_US 60000      // 04.05: no haptics frame this long → motors off
@@ -94,6 +95,7 @@ static void *input_thread(void *user)
 		{
 			uint32_t b = d.buttons;
 			g_pressed |= b & ~prev;
+			g_held = b;
 			prev = b;
 
 			st.buttons = 0;
@@ -179,6 +181,24 @@ bool input_init(void)
 	if(g_pad < 0)
 		g_pad = scePadGetHandle(uid, ORBIS_PAD_PORT_TYPE_STANDARD, 0);
 	logf_("input: user %d, pad handle %d", uid, g_pad);
+	// 05.17: the NP account id of each logged-in PS4 user, in the base64 chiaki's regist wants (as
+	// `make account-id` prints it). If it matches the PS5 owner's, the app can link without the Mac.
+	{
+		OrbisUserServiceLoginUserIdList list;
+		memset(&list, 0, sizeof(list));
+		if(sceUserServiceGetLoginUserIdList(&list) == 0)
+			for(int i = 0; i < 4; i++)
+			{
+				if(list.userId[i] <= 0)
+					continue;
+				uint64_t np = 0;
+				char name[32] = "?", b64[24] = "";
+				int r = sceUserServiceGetNpAccountId(list.userId[i], &np);
+				sceUserServiceGetUserName(list.userId[i], name, sizeof(name));
+				chiaki_base64_encode((const uint8_t *)&np, sizeof(np), b64, sizeof(b64));
+				logf_("input: PS4 user %d \"%s\": NP account id %#x, %s", list.userId[i], name, (unsigned)r, r == 0 ? b64 : "-");
+			}
+	}
 	if(g_pad < 0)
 		return false;
 	logf_("input: motion sensors %#x", ((PadSetMotionSensorState)scePadSetMotionSensorState)(g_pad, true));
@@ -249,4 +269,9 @@ void input_haptics_frame(const uint8_t *buf, size_t size)
 	input_rumble(lg, sm);
 	g_haptic_us = sceKernelGetProcessTime();
 	g_haptic_on = true;
+}
+
+uint32_t input_held(void)
+{
+	return g_held;
 }

@@ -61,4 +61,20 @@ int chiakips4_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void
 int chiakips4_socket_set_nonblock(int sock, int nonblock);
 
 
+
+// 06.03: fcntl(F_SETFL, O_NONBLOCK) fails on Orbis sockets (errno 13, 02.05): curl's connect failed at once
+// ("after 0 ms"). Every TU that includes this header (chiaki-lib, curl) gets an fcntl that falls back to
+// SO_NBIO for that case. See orbis_compat.c.
+#include <fcntl.h>
+int chiakips4_fcntl(int fd, int cmd, ...);
+#define fcntl chiakips4_fcntl
+
+
+// 06.04: musl's sys/socket.h defines Linux's SOCK_NONBLOCK (04000) / SOCK_CLOEXEC; curl ORs SOCK_NONBLOCK into
+// socket()'s type when it exists, and the PS4's FreeBSD kernel refuses that type: every connect "failed after
+// 0 ms". Without them curl makes the socket and then sets O_NONBLOCK (chiakips4_fcntl).
+#include <sys/socket.h>
+#undef SOCK_NONBLOCK
+#undef SOCK_CLOEXEC
+
 #endif
