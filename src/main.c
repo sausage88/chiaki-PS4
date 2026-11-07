@@ -29,6 +29,7 @@
 
 #include "regist.h"
 #include "stream.h"
+#include "video.h"
 
 #define LOG_DIR  "/data/chiakips4"
 #define LOG_PATH LOG_DIR "/boot.log"
@@ -340,6 +341,8 @@ int main(void)
 		if(ren)
 		{
 			// 03.01 stream: gray = connecting, connected = blue whose green pulses with every frame, magenta = quit
+			// 03.03: once frames decode, the picture replaces the status colours
+			bool shown = ss == STREAM_CONNECTED && video_present(ren);
 			if(ss == STREAM_CONNECTING)
 				SDL_SetRenderDrawColor(ren, 0x50, 0x50, 0x50, 0xff);
 			else if(ss == STREAM_CONNECTED)
@@ -360,13 +363,16 @@ int main(void)
 				SDL_SetRenderDrawColor(ren, 0xa0, 0x90, 0x10, 0xff);
 			else
 				SDL_SetRenderDrawColor(ren, 0x10, 0x18, 0x40, 0xff);
-			SDL_RenderClear(ren);
-			// one white bar per host found
-			SDL_SetRenderDrawColor(ren, 0xff, 0xff, 0xff, 0xff);
-			for(int i = 0; i < count; i++)
+			if(!shown)
 			{
-				SDL_Rect r = { 160, 160 + i * 90, 600, 60 };
-				SDL_RenderFillRect(ren, &r);
+				SDL_RenderClear(ren);
+				// one white bar per host found
+				SDL_SetRenderDrawColor(ren, 0xff, 0xff, 0xff, 0xff);
+				for(int i = 0; i < count; i++)
+				{
+					SDL_Rect r = { 160, 160 + i * 90, 600, 60 };
+					SDL_RenderFillRect(ren, &r);
+				}
 			}
 			SDL_RenderPresent(ren);
 		}

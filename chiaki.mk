@@ -78,3 +78,16 @@ build/libchiaki.a: $(CHIAKI_OBJS)
 
 # keep the patched copies (make would delete them as intermediates and rebuild every time)
 .SECONDARY: $(addprefix $(GEN)/patched/,$(addsuffix .c,$(CHIAKI_PATCHED)))
+
+# 03.03: H.264 decoding (libavcodec drags in libswresample for its own Opus decoder) with PacBrew's FFmpeg 5.0 for OpenOrbis (software, --disable-hwaccels), the build the
+# Lumen player plays 1080p with. Copied from Lumen's unpacked PacBrew sysroot (PACBREW_SYSROOT) into
+# build/deps/pacbrew; nothing is rebuilt.
+PACBREW_SYSROOT ?= $(HOME)/repositories/lumen/third_party/pacbrew/sysroot
+PACBREW         := build/deps/pacbrew
+FFMPEG_LIBS     := $(PACBREW)/lib/libavcodec.a $(PACBREW)/lib/libswresample.a $(PACBREW)/lib/libavutil.a $(PACBREW)/lib/libz.a
+
+$(FFMPEG_LIBS): chiaki.mk
+	@test -f $(PACBREW_SYSROOT)/lib/libavcodec.a || { echo "PACBREW_SYSROOT=$(PACBREW_SYSROOT): no libavcodec.a (Lumen's third_party/pacbrew/sysroot)"; exit 1; }
+	rm -rf $(PACBREW) && mkdir -p $(PACBREW)/lib $(PACBREW)/include
+	cp $(addprefix $(PACBREW_SYSROOT)/lib/,libavcodec.a libswresample.a libavutil.a libz.a) $(PACBREW)/lib/
+	cp -R $(addprefix $(PACBREW_SYSROOT)/include/,libavcodec libavutil zlib.h zconf.h) $(PACBREW)/include/

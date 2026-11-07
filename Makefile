@@ -5,7 +5,7 @@
 #   make account-id    → PSN AccountID (once; put it in local.env as CHIAKI_ACCOUNT_ID)
 #   make regist PIN=…  → register with the PS5 while the app runs
 
-VERSION    := 03.02
+VERSION    := 03.03
 TITLE      := chiaki PS4
 TITLE_ID   := CHKI00001
 CONTENT_ID := IV0000-CHKI00001_00-CHIAKIPS40000000
@@ -57,12 +57,12 @@ $(INTDIR):
 	mkdir -p $@
 
 $(INTDIR)/%.o: src/%.c Makefile | $(INTDIR)
-	$(CC) $(CFLAGS) $(CHIAKI_INCS) -DCHIAKI_LIB_ENABLE_MBEDTLS -c $< -o $@
+	$(CC) $(CFLAGS) $(CHIAKI_INCS) -I$(PACBREW)/include -DCHIAKI_LIB_ENABLE_MBEDTLS -c $< -o $@
 
-$(OBJS): $(GEN)/chiaki/config.h $(GEN)/takion.pb.h
+$(OBJS): $(GEN)/chiaki/config.h $(GEN)/takion.pb.h $(FFMPEG_LIBS)
 
-eboot.bin: $(OBJS) $(CHIAKI_LIBS)
-	$(LD) $(OBJS) $(CHIAKI_LIBS) -o $(INTDIR)/eboot.elf $(LDFLAGS)
+eboot.bin: $(OBJS) $(CHIAKI_LIBS) $(FFMPEG_LIBS)
+	$(LD) $(OBJS) $(CHIAKI_LIBS) $(FFMPEG_LIBS) -o $(INTDIR)/eboot.elf $(LDFLAGS)
 	$(CDIRBIN)/$(FSELF) -in=$(INTDIR)/eboot.elf -out=$(INTDIR)/eboot.oelf --eboot eboot.bin --paid 0x3800000000000011
 
 sce_sys/about/right.sprx sce_module/%.prx:

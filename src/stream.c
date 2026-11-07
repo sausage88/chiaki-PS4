@@ -6,6 +6,8 @@
 
 #include <chiaki/session.h>
 
+#include "video.h"
+
 void logf_(const char *fmt, ...);
 
 static ChiakiSession g_session;
@@ -14,8 +16,6 @@ static volatile StreamState g_state = STREAM_IDLE;
 static volatile uint32_t g_frames;
 static uint64_t g_bytes;
 static int32_t g_lost;
-static FILE *g_dump;
-static size_t g_dump_size;
 
 StreamState stream_state(void) { return g_state; }
 uint32_t stream_frames(void) { return g_frames; }
@@ -120,21 +120,16 @@ static bool video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool fr
 	if(n == 1)
 		logf_("stream: first frame %zu bytes: %02x %02x %02x %02x %02x %02x", buf_size,
 			buf[0], buf[1], buf[2], buf[3], buf_size > 4 ? buf[4] : 0, buf_size > 5 ? buf[5] : 0);
+	bool ok = video_push(buf, buf_size);
 	if(n % 300 == 0)
-		logf_("stream: %u frames, %llu KB, %d lost%s", n, (unsigned long long)(g_bytes / 1024), g_lost,
-			frame_recovered ? " (last recovered)" : "");
-	if(g_dump && g_dump_size + buf_size <= STREAM_DUMP_MAX)
 	{
-		fwrite(buf, 1, buf_size, g_dump);
-		g_dump_size += buf_size;
-		if(g_dump_size + 256 * 1024 > STREAM_DUMP_MAX)
-		{
-			fclose(g_dump);
-			g_dump = NULL;
-			logf_("stream: dump closed at %zu bytes (" CHIAKIPS4_STREAM_DUMP ")", g_dump_size);
-		}
+		double dec, up;
+		uint32_t nd, ns;
+		video_stats(&dec, &up, &nd, &ns);
+		logf_("stream: %u frames, %llu KB, %d lost%s; decode %.1f ms x%u, upload+stretch %.1f ms x%u", n,
+			(unsigned long long)(g_bytes / 1024), g_lost, frame_recovered ? " (last recovered)" : "", dec, nd, up, ns);
 	}
-	return true;
+	return ok;
 }
 
 bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h)
@@ -158,8 +153,9 @@ bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h)
 	g_frames = 0;
 	g_bytes = 0;
 	g_lost = 0;
-	g_dump_size = 0;
-	g_dump = fopen(CHIAKIPS4_STREAM_DUMP, "wb");
+	static bool video_ok;
+	if(!video_ok)
+		video_ok = video_init();
 
 	logf_("stream: start %s ps5=%d target=%d %ux%u@%u %u kbps h264", host_addr, h->ps5, h->target,
 		info.video_profile.width, info.video_profile.height, info.video_profile.max_fps, info.video_profile.bitrate);
@@ -194,11 +190,6 @@ void stream_stop(void)
 	chiaki_session_join(&g_session);
 	chiaki_session_fini(&g_session);
 	g_session_init = false;
-	if(g_dump)
-	{
-		fclose(g_dump);
-		g_dump = NULL;
-	}
 	if(g_state != STREAM_QUIT)
 		g_state = STREAM_IDLE;
 }

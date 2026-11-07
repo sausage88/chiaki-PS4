@@ -1,5 +1,4 @@
-// Remote Play session with a registered host (rung 03). 03.01: frames are counted and the first
-// STREAM_DUMP_MAX bytes of H.264 go to /data/chiakips4/stream.h264; no decoding yet.
+// Remote Play session with a registered host (rung 03). Frames go to video.c (03.03).
 #ifndef CHIAKIPS4_STREAM_H
 #define CHIAKIPS4_STREAM_H
 
@@ -7,9 +6,6 @@
 #include <stdint.h>
 
 #include <chiaki/log.h>
-
-#define CHIAKIPS4_STREAM_DUMP "/data/chiakips4/stream.h264"
-#define STREAM_DUMP_MAX       (16 * 1024 * 1024)
 
 typedef enum
 {

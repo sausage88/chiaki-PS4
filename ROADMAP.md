@@ -49,6 +49,13 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   - `IP_DONTFRAG` works (`Takion enabled Don't Fragment Bit`); `takion-dontfrag.patch` would only have
     downgraded a failure to a warning.
 
+- **03.03 verified** (2026-11-07): the PS5 picture is on the PS4 screen. H.264 is decoded in software by PacBrew's
+  FFmpeg 5.0 (`libavcodec` 59.18, `--disable-hwaccels`), the build Lumen plays 1080p with, copied from
+  `lumen/third_party/pacbrew/sysroot` (`PACBREW_SYSROOT`) into `build/deps/pacbrew`; `src/video.c`. Log:
+  decode 16-18 ms per 720p frame (one thread, low delay), 0 lost. But the SDL software renderer's IYUV
+  upload + stretch to 1080p takes ~30 ms, so only ~10 of 30 fps reach the screen: the picture goes to the GPU
+  next (Piglet GLES, as in Lumen's `piglet_gfx.c`).
+
 ## Rungs
 
 1. **00.0x: discovery and network.** Confirm that the PS4 broadcast reaches the PS5 Pro and the reply comes back.
