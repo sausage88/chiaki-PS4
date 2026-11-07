@@ -12,6 +12,10 @@ void logf_(const char *fmt, ...);
 
 static ChiakiSession g_session;
 static bool g_session_init;
+static bool g_ps5;
+// input.c's thread sends controller states; stream_stop must not fini the session under it
+static ChiakiMutex g_session_mutex;
+static bool g_session_mutex_ok;
 static volatile StreamState g_state = STREAM_IDLE;
 static volatile uint32_t g_frames;
 static uint64_t g_bytes;
@@ -132,8 +136,23 @@ static bool video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool fr
 	return ok;
 }
 
+bool stream_is_ps5(void) { return g_ps5; }
+
+void stream_set_controller(ChiakiControllerState *state)
+{
+	if(!g_session_mutex_ok)
+		return;
+	chiaki_mutex_lock(&g_session_mutex);
+	if(g_session_init && g_state == STREAM_CONNECTED)
+		chiaki_session_set_controller_state(&g_session, state);
+	chiaki_mutex_unlock(&g_session_mutex);
+}
+
 bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h)
 {
+	if(!g_session_mutex_ok)
+		g_session_mutex_ok = chiaki_mutex_init(&g_session_mutex, false) == CHIAKI_ERR_SUCCESS;
+	g_ps5 = h->ps5;
 	if(g_session_init)
 		stream_stop();
 	ChiakiConnectInfo info;
@@ -188,8 +207,10 @@ void stream_stop(void)
 		return;
 	chiaki_session_stop(&g_session);
 	chiaki_session_join(&g_session);
+	chiaki_mutex_lock(&g_session_mutex);
 	chiaki_session_fini(&g_session);
 	g_session_init = false;
+	chiaki_mutex_unlock(&g_session_mutex);
 	if(g_state != STREAM_QUIT)
 		g_state = STREAM_IDLE;
 }

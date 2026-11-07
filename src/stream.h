@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <chiaki/controller.h>
 #include <chiaki/log.h>
 
 typedef enum
@@ -32,6 +33,9 @@ uint64_t stream_host_credential(const StreamHost *h);
 bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h);
 void stream_stop(void); // stop + join + fini; safe when idle
 StreamState stream_state(void);
+bool stream_is_ps5(void);
+// From input.c's thread; dropped unless the session is connected.
+void stream_set_controller(ChiakiControllerState *state);
 uint32_t stream_frames(void);
 
 #endif

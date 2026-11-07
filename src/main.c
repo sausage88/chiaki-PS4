@@ -30,6 +30,7 @@
 #include "regist.h"
 #include "stream.h"
 #include "video.h"
+#include "input.h"
 
 #define LOG_DIR  "/data/chiakips4"
 #define LOG_PATH LOG_DIR "/boot.log"
@@ -232,7 +233,7 @@ int main(void)
 	}
 	chiaki_mutex_init(&g_hosts_mutex, false);
 
-	if(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) < 0)
+	if(SDL_Init(SDL_INIT_VIDEO) < 0)
 	{
 		logf_("SDL_Init failed: %s", SDL_GetError());
 		for(;;)
@@ -242,9 +243,8 @@ int main(void)
 	SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE) : NULL;
 	if(!ren)
 		logf_("SDL window/renderer failed: %s", SDL_GetError());
-	for(int i = 0; i < SDL_NumJoysticks(); i++)
-		if(SDL_IsGameController(i))
-			SDL_GameControllerOpen(i);
+	// 03.04: the pad is ours (scePad), not SDL's: input.c streams it to the host
+	input_init();
 
 	ChiakiDiscovery disc;
 	ChiakiDiscoveryThread disc_thread;
@@ -271,16 +271,20 @@ int main(void)
 	{
 		SDL_Event ev;
 		while(SDL_PollEvent(&ev))
+			;
+		// Our menu keys, only while no session is up (then every button goes to the host):
+		// Triangle (re)starts the session, Circle stops it, Cross rescans.
+		uint32_t pressed = input_take_pressed();
+		if(stream_state() != STREAM_CONNECTED)
 		{
-			// 03.01: Triangle (re)starts the session, Circle stops it
-			if(ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y)
+			if(pressed & INPUT_TRIANGLE)
 				want_stream = true, stream_started = false;
-			if(ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_B)
+			if(pressed & INPUT_CIRCLE)
 			{
 				want_stream = false;
 				stream_stop();
 			}
-			if(disc_ok && ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_A)
+			if(disc_ok && (pressed & INPUT_CROSS))
 			{
 				chiaki_mutex_lock(&g_hosts_mutex);
 				g_host_count = 0;
@@ -376,7 +380,8 @@ int main(void)
 			}
 			SDL_RenderPresent(ren);
 		}
-		SDL_Delay(16);
+		// while streaming, drawing (~30 ms) is the pace; the 16 ms nap is only for the menu
+		SDL_Delay(stream_state() == STREAM_CONNECTED ? 1 : 16);
 	}
 	return 0;
 }

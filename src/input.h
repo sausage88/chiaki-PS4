@@ -1,0 +1,19 @@
+// DualShock 4 → Remote Play (rung 05). scePad directly: OpenOrbis' SDL 2.0.9 has no touchpad and no
+// analog trigger values. A thread polls every INPUT_POLL_MS and hands each change to the session.
+#ifndef CHIAKIPS4_INPUT_H
+#define CHIAKIPS4_INPUT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define INPUT_POLL_MS 4
+
+// Button edges for our own menu (ORBIS_PAD_BUTTON_* bits pressed since the last call).
+#define INPUT_CROSS    0x4000
+#define INPUT_CIRCLE   0x2000
+#define INPUT_TRIANGLE 0x1000
+
+bool input_init(void);
+uint32_t input_take_pressed(void);
+
+#endif

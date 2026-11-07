@@ -56,6 +56,13 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   upload + stretch to 1080p takes ~30 ms, so only ~10 of 30 fps reach the screen: the picture goes to the GPU
   next (Piglet GLES, as in Lumen's `piglet_gfx.c`).
 
+- **03.04 verified** (2026-11-07): the DualShock 4 drives the PS5 (owner: "все отлично"). `src/input.c` polls
+  `scePad` every 4 ms on its own thread (OpenOrbis' SDL 2.0.9 has no touchpad or analog triggers) and sends
+  each change with `chiaki_session_set_controller_state`. The PS and Share buttons stay with the PS4 system,
+  so the app still closes with PS. Touchpad click + Options = the host's PS button, touchpad click + L1 = Create.
+  While a session is up, every button goes to the host. Log: ~12 fps on screen, but in busy scenes the
+  decode climbs to 32-38 ms per 720p frame (10 Mbit/s): past 33 ms the decoder falls behind 30 fps.
+
 ## Rungs
 
 1. **00.0x: discovery and network.** Confirm that the PS4 broadcast reaches the PS5 Pro and the reply comes back.
