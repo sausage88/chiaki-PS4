@@ -113,12 +113,15 @@ static const char *json_str(struct json_object *o, const char *key)
 	return json_object_object_get_ex(o, key, &v) ? json_object_get_string(v) : NULL;
 }
 
-bool psn_sign_in(const char *redirect, char *account_b64, size_t account_size, char *err, size_t err_size)
+bool psn_sign_in(const char *redirect, char *account_b64, size_t account_size, char *err, size_t err_size,
+	bool *code_bad)
 {
 	char code[256];
+	*code_bad = false;
 	if(!extract_code(redirect, code, sizeof(code)))
 	{
 		snprintf(err, err_size, "no code= in the address");
+		*code_bad = true;
 		return false;
 	}
 	char body[1024];
@@ -129,6 +132,8 @@ bool psn_sign_in(const char *redirect, char *account_b64, size_t account_size, c
 	logf_("psn: token request: HTTP %ld", st);
 	if(st != 200)
 	{
+		// 400 invalid_grant: the code expired (about a minute) or was used already
+		*code_bad = st == 400 || (tok.data && strstr(tok.data, "invalid_grant"));
 		if(st)
 			snprintf(err, err_size, "Sony said HTTP %ld: %.200s", st, tok.data ? tok.data : "");
 		free(tok.data);

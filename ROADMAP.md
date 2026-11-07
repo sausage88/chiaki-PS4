@@ -56,7 +56,7 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   upload + stretch to 1080p takes ~30 ms, so only ~10 of 30 fps reach the screen: the picture goes to the GPU
   next (Piglet GLES, as in Lumen's `piglet_gfx.c`).
 
-- **03.04 verified** (2026-11-07): the DualShock 4 drives the PS5 (owner: "все отлично"). `src/input.c` polls
+- **03.04 verified** (2026-11-07): the DualShock 4 drives the PS5 (owner: "all good"). `src/input.c` polls
   `scePad` every 4 ms on its own thread (OpenOrbis' SDL 2.0.9 has no touchpad or analog triggers) and sends
   each change with `chiaki_session_set_controller_state`. The PS and Share buttons stay with the PS4 system,
   so the app still closes with PS. Touchpad click + Options = the host's PS button, touchpad click + L1 = Create.
@@ -82,7 +82,7 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   Under the system caps, `sceAudioOutOpen` for the logged-in user is `0x809b0001`; the SYSTEM user `0xFF`
   opens (the reverse of Lumen's game-caps advice). Log: 1 underrun and 704 samples dropped while starting.
 
-- **04.05 verified** (2026-11-07): gyro and vibration work (owner: "все хорошо"). `scePadSetMotionSensorState`
+- **04.05 verified** (2026-11-07): gyro and vibration work (owner: "all good"). `scePadSetMotionSensorState`
   on; chiaki's orientation tracker (Madgwick) on top of the DS4's gyro (rad/s) and accel (g). **OpenOrbis'
   `OrbisPadData` names `vel` and `acell` the wrong way round**: `vel` is the accelerometer (at rest it reads
   (0, 1, 0)), `acell` the gyro (04.03 → 04.04). Vibration: PS5 games send DualSense haptics (stereo int16 PCM

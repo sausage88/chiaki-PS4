@@ -25,6 +25,8 @@ static WebStatus g_status;
 static char g_url[64];
 static char g_last_msg[256]; // the outcome of the last form (plain text), under the Link button
 static int g_msg_kind;       // 0 none, 1 ok, 2 error
+enum { BAD_NONE, BAD_LINK, BAD_PIN };
+static int g_bad;            // 06.06: the field the error is about, outlined in red
 static char g_last_pin[16];  // 06.03/06.05: what was typed, kept in the form after a failure
 static char g_last_redirect[2048];
 
@@ -133,7 +135,7 @@ static void reply(int s, const char *status, const char *type, const char *body)
 }
 
 // The state line under the Link button (also served alone at /status for the page's script).
-static void state_text(char *out, size_t size)
+static void state_text(char *out, size_t size, int *bad)
 {
 	WebStatus st;
 	int kind;
@@ -141,6 +143,7 @@ static void state_text(char *out, size_t size)
 	chiaki_mutex_lock(&g_mutex);
 	st = g_status;
 	kind = g_msg_kind;
+	*bad = g_bad;
 	snprintf(msg, sizeof(msg), "%s", g_last_msg);
 	chiaki_mutex_unlock(&g_mutex);
 	const char *state;
@@ -155,7 +158,12 @@ static void state_text(char *out, size_t size)
 		state = buf;
 	}
 	else if(st.regist == REGIST_FAILED)
-		state = "Linking failed: the PIN was wrong or expired. Get a new one on the PS5 and try again.";
+	{
+		// the sign-in went through, so it is the PIN
+		state = "The PIN didn't work. Get a new PIN on the PS5.";
+		*bad = BAD_PIN;
+		kind = 0;
+	}
 	else if(st.ps5_name[0])
 	{
 		snprintf(buf, sizeof(buf), "%s found%s.", st.ps5_name, st.ps5_linked ? ", already linked" : ", not linked yet");
@@ -179,7 +187,8 @@ static void page(int s)
 	char account[32];
 	bool signed_in = psn_account_id(account, sizeof(account));
 	char state[1024], redirect[2400], pin[32];
-	state_text(state, sizeof(state));
+	int bad;
+	state_text(state, sizeof(state), &bad);
 	chiaki_mutex_lock(&g_mutex);
 	html_escape(g_last_redirect, redirect, sizeof(redirect));
 	snprintf(pin, sizeof(pin), "%s", g_last_pin);
@@ -198,7 +207,7 @@ static void page(int s)
 		"background:#1f6feb;color:#fff;font-size:17px;text-align:center;text-decoration:none;margin:10px 0}"
 		"textarea,input{width:100%%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid #30363d;"
 		"background:#0d1117;color:#e6edf3;font-size:16px;margin:6px 0}textarea{height:84px}"
-		"#state div{margin:4px 0}"
+		"#state div{margin:4px 0}.bad{border:2px solid #f85149}"
 		"</style></head><body>"
 		"<h1>chiaki PS4</h1><div class=sub>PS5 Remote Play on your PS4</div>"
 		"<div class=card><b>Link your PS5</b><ol>"
@@ -207,16 +216,18 @@ static void page(int s)
 		"<li>Type the PIN below and press Link.</li></ol>"
 		"<form method=post action=/link>"
 		"<a class=btn target=_blank href='LOGIN'>%s</a>"
-		"<textarea name=redirect placeholder='Address of the &quot;redirect&quot; page "
+		"<textarea id=link name=redirect class='%s' placeholder='Address of the &quot;redirect&quot; page "
 		"(https://remoteplay.dl.playstation.net/...)'>%s</textarea>"
-		"<input name=pin inputmode=numeric pattern='[0-9 ]*' placeholder='PIN from the PS5 (8 digits)' "
+		"<input id=pin name=pin class='%s' inputmode=numeric pattern='[0-9 ]*' placeholder='PIN from the PS5 (8 digits)' "
 		"autocomplete=off value='%s'>"
 		"<button type=submit>Link</button></form>"
 		"<div id=state>%s</div></div>"
 		"<div class=sub>Your PSN account never signs in on the PS4: the app keeps only a Remote Play token, "
 		"as chiaki does on a computer. The console's own DNS settings stay as they are.</div>"
-		"<script>setInterval(function(){fetch('/status').then(function(r){return r.text()})"
-		".then(function(t){document.getElementById('state').innerHTML=t}).catch(function(){})},2000)</script>"
+		"<script>setInterval(function(){fetch('/status').then(function(r){return r.json()})"
+		".then(function(j){document.getElementById('state').innerHTML=j.html;"
+		"document.getElementById('link').className=j.bad==1?'bad':'';"
+		"document.getElementById('pin').className=j.bad==2?'bad':''}).catch(function(){})},2000)</script>"
 		"</body></html>",
 		signed_in
 			? "<span class=ok>Signed in to PSN.</span> To use another account, sign in again and paste the new address; "
@@ -224,7 +235,7 @@ static void page(int s)
 			: "Sign in to PSN with the account that owns the PS5. Sony then opens an empty &quot;redirect&quot; page: "
 			  "copy its address and paste it below. It works for about a minute.",
 		signed_in ? "Sign in with another account" : "Sign in to PSN",
-		redirect, pin, state);
+		bad == BAD_LINK ? "bad" : "", redirect, bad == BAD_PIN ? "bad" : "", pin, state);
 	// the login URL is long: splice it in for the LOGIN marker
 	static char out[20480];
 	const char *login = psn_login_url();
@@ -243,10 +254,11 @@ static void page(int s)
 	reply(s, "200 OK", "text/html", out);
 }
 
-static void set_msg(int kind, const char *text)
+static void set_msg(int kind, const char *text, int bad)
 {
 	chiaki_mutex_lock(&g_mutex);
 	g_msg_kind = kind;
+	g_bad = bad;
 	snprintf(g_last_msg, sizeof(g_last_msg), "%s", text);
 	chiaki_mutex_unlock(&g_mutex);
 }
@@ -268,27 +280,26 @@ static void link_form(int s, const char *form)
 	snprintf(g_last_redirect, sizeof(g_last_redirect), "%s", redirect);
 	chiaki_mutex_unlock(&g_mutex);
 
-	char account[32], err[256] = "", msg[400];
+	char account[32], err[256] = "";
 	bool have = false;
 	if(redirect[0])
 	{
 		logf_("web: sign-in with a %zu-char redirect address", strlen(redirect));
-		have = psn_sign_in(redirect, account, sizeof(account), err, sizeof(err));
-		if(!have)
-		{
-			snprintf(msg, sizeof(msg), "Sign-in failed: %s. The code in the address lasts about a minute: "
-				"sign in again and paste the new address.", err);
-			set_msg(2, msg);
-		}
+		bool code_bad = false;
+		have = psn_sign_in(redirect, account, sizeof(account), err, sizeof(err), &code_bad);
+		if(!have && code_bad)
+			set_msg(2, "The link has expired. Sign in again to get a new one.", BAD_LINK);
+		else if(!have)
+			set_msg(2, err, BAD_NONE);
 	}
 	else
 	{
 		have = psn_account_id(account, sizeof(account));
 		if(!have)
-			set_msg(2, "Sign in to PSN first and paste the address of the redirect page.");
+			set_msg(2, "Sign in to PSN and paste the link of the redirect page.", BAD_LINK);
 	}
 	if(have && nd != 8)
-		set_msg(1, "Signed in to PSN. Now type the 8-digit PIN from the PS5.");
+		set_msg(1, "Signed in to PSN. Now type the 8-digit PIN from the PS5.", BAD_PIN);
 	else if(have)
 	{
 		FILE *f = fopen(CHIAKIPS4_REGIST_REQ, "w");
@@ -296,15 +307,15 @@ static void link_form(int s, const char *form)
 		{
 			fprintf(f, "account_id=%s\npin=%s\n", account, digits);
 			fclose(f);
-			set_msg(1, "Signed in. Linking with the PS5...");
+			set_msg(1, "Signed in. Linking with the PS5...", BAD_NONE);
 			logf_("web: regist request written (pin %s)", digits);
-			// the code is spent: clear the form
+			// the code is spent: clear the link; the PIN stays until it worked
 			chiaki_mutex_lock(&g_mutex);
-			g_last_redirect[0] = g_last_pin[0] = '\0';
+			g_last_redirect[0] = '\0';
 			chiaki_mutex_unlock(&g_mutex);
 		}
 		else
-			set_msg(2, "Could not write the link request.");
+			set_msg(2, "Could not write the link request.", BAD_NONE);
 	}
 	// back to the page (POST -> redirect -> GET, so a reload does not send the form again)
 	const char *r = "HTTP/1.1 303 See Other\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -344,9 +355,18 @@ static void handle(int s)
 		page(s);
 	else if(!strncmp(req, "GET /status", 11))
 	{
-		char st[1024];
-		state_text(st, sizeof(st));
-		reply(s, "200 OK", "text/html", st);
+		char st[1024], json[2300];
+		int bad;
+		state_text(st, sizeof(st), &bad);
+		size_t o = (size_t)snprintf(json, sizeof(json), "{\"bad\":%d,\"html\":\"", bad);
+		for(const char *p = st; *p && o + 8 < sizeof(json); p++)
+		{
+			if(*p == '"' || *p == '\\')
+				json[o++] = '\\';
+			json[o++] = *p;
+		}
+		snprintf(json + o, sizeof(json) - o, "\"}");
+		reply(s, "200 OK", "application/json", json);
 	}
 	else
 		reply(s, "404 Not Found", "text/plain", "not found");

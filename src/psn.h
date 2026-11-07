@@ -15,7 +15,10 @@ const char *psn_login_url(void);
 
 // `redirect` is the address of Sony's "redirect" page after the sign-in (or just its code=...).
 // Trades the code for tokens, asks for the account, saves psn.txt. account_b64: 8 bytes as base64.
-bool psn_sign_in(const char *redirect, char *account_b64, size_t account_size, char *err, size_t err_size);
+// *code_bad (06.06): the failure is the code itself (none in the address, or Sony's invalid_grant: expired
+// or used), so a new sign-in is needed.
+bool psn_sign_in(const char *redirect, char *account_b64, size_t account_size, char *err, size_t err_size,
+	bool *code_bad);
 
 // AccountID from psn.txt, if signed in before.
 bool psn_account_id(char *account_b64, size_t size);
