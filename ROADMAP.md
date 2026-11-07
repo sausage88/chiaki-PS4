@@ -95,6 +95,14 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   (04.06, a takion probe); with it off, only 0x00, the speaker sounds still missing (owner) and no vibration
   at all (04.07). chiaki-ng has no pad-speaker path either. `enable_dualsense` stays on for the vibration.
 
+- **05.14** (2026-11-07): **no hardware decoder for now**; FFmpeg stays. libSceVideodec2 needs a GPU compute queue
+  that our system-caps process cannot allocate; libSceVideodec v1 creates its decoder, but the first Decode
+  never returns. Everything tried, with the error codes: `research/README.md` (the probe code is kept there,
+  not built). Along the way: Piglet's memory down to 128 + 64 MB (576 MB of direct memory left free); the PS5
+  is searched for again every 2 s until a session is up (05.08: after a wakeup it missed the one search while
+  booting, and the app stayed yellow); decoding drops the deblocking filter while it runs near the frame
+  budget (04.09, not yet seen in a busy scene).
+
 ## Rungs
 
 1. **00.0x: discovery and network.** Confirm that the PS4 broadcast reaches the PS5 Pro and the reply comes back.

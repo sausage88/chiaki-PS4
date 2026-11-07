@@ -72,9 +72,10 @@ static bool pgl_egl(void)
 	cfg.size = sizeof(cfg);
 	cfg.flags = ORBIS_PGL_FLAGS_USE_COMPOSITE_EXT | ORBIS_PGL_FLAGS_USE_FLEXIBLE_MEMORY | 0x60;
 	cfg.processOrder = 1;
-	// Lumen's numbers (it plays 1080p through this)
-	cfg.systemSharedMemorySize = 250ull * 1024 * 1024;
-	cfg.videoSharedMemorySize = 512ull * 1024 * 1024;
+	// 05.10: Lumen's 250 + 512 MB left the hardware decoder short of 55 MB of direct memory (0x80020023, 05.09).
+	// We draw one 1080p back buffer and a 720p texture: far less is plenty.
+	cfg.systemSharedMemorySize = 64ull * 1024 * 1024;
+	cfg.videoSharedMemorySize = 128ull * 1024 * 1024;
 	cfg.maxMappedFlexibleMemory = 170ull * 1024 * 1024;
 	cfg.drawCommandBufferSize = 1u * 1024 * 1024;
 	cfg.lcueResourceBufferSize = 1u * 1024 * 1024;

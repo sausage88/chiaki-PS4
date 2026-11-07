@@ -342,17 +342,22 @@ int main(void)
 					logf_("stream: %s is %s, wakeup: %s", ps5_host.addr, ps5_host.state, chiaki_error_string(werr));
 					woke = true;
 				}
-				// the host list keeps the first answer: forget it and ask again until the PS5 says ready
-				chiaki_mutex_lock(&g_hosts_mutex);
-				g_host_count = 0;
-				chiaki_mutex_unlock(&g_hosts_mutex);
-				send_srch(&disc);
 			}
 			else
 			{
 				stream_started = true;
 				stream_start(&g_chiaki_log, ps5_host.addr, &shost);
 			}
+		}
+		// 05.09: until a session is up, ask again every 2 s. The host list keeps each console's first answer, so
+		// forget it first. 05.08: after the wakeup the PS5 missed the one search sent while it was booting, dropped
+		// out of the list, and nothing asked again (the old re-search ran only while it was listed).
+		if(disc_ok && want_stream && !stream_started && frame % 120 == 90 && !(ps5 && !strcmp(ps5_host.state, "ready")))
+		{
+			chiaki_mutex_lock(&g_hosts_mutex);
+			g_host_count = 0;
+			chiaki_mutex_unlock(&g_hosts_mutex);
+			send_srch(&disc);
 		}
 		StreamState ss = stream_state();
 		uint32_t sframes = stream_frames();

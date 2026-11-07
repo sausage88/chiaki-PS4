@@ -22,4 +22,7 @@ void video_note_upload(double ms); // display.c: time to get a fresh frame onto 
 // Averages since the last call, for the periodic log line. upload_ms = display.c getting a fresh frame on screen.
 void video_stats(double *decode_ms, double *upload_ms, uint32_t *decoded, uint32_t *shown);
 
+// 04.09: since the last call: slowest decode, frames over the 33 ms budget, frames decoded without deblocking.
+void video_load_stats(double *max_ms, uint32_t *over_budget, uint32_t *deblock_skipped);
+
 #endif

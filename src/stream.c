@@ -150,11 +150,13 @@ static bool video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool fr
 		double dec, up;
 		uint32_t nd, ns;
 		video_stats(&dec, &up, &nd, &ns);
-		uint32_t aund, adrop;
+		uint32_t aund, adrop, over, skipped;
+		double dmax;
 		audio_stats(&aund, &adrop);
-		logf_("stream: %u frames, %llu KB, %d lost%s; decode %.1f ms x%u, upload+stretch %.1f ms x%u; "
-			"audio underruns %u, dropped %u", n, (unsigned long long)(g_bytes / 1024), g_lost,
-			frame_recovered ? " (last recovered)" : "", dec, nd, up, ns, aund, adrop);
+		video_load_stats(&dmax, &over, &skipped);
+		logf_("stream: %u frames, %llu KB, %d lost%s; decode %.1f ms (max %.1f, %u over 33, %u without deblock) x%u, "
+			"upload+stretch %.1f ms x%u; audio underruns %u, dropped %u", n, (unsigned long long)(g_bytes / 1024), g_lost,
+			frame_recovered ? " (last recovered)" : "", dec, dmax, over, skipped, nd, up, ns, aund, adrop);
 	}
 	return ok;
 }

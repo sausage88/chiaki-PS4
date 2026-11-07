@@ -9,6 +9,7 @@
 
 #include <chiaki/thread.h>
 
+
 void logf_(const char *fmt, ...);
 
 static AVCodecContext *g_ctx;
@@ -24,6 +25,17 @@ static uint32_t g_seq, g_shown_seq;
 
 static double g_dec_ms, g_up_ms;
 static uint32_t g_dec_n, g_up_n;
+
+// 04.09: the Jaguar decodes a 720p 10 Mbit/s frame in 12-20 ms, but busy scenes reach 32-42 ms, past the
+// 33 ms of a 30 fps frame. The deblocking filter is ~25% of that, so while the running average nears the
+// budget it is skipped (AVDISCARD_ALL: blockier picture, same latency), and restored once it is calm again.
+#define DEC_BUDGET_MS   33.3
+#define SKIP_ON_MS      26.0 // average above this: skip deblocking
+#define SKIP_OFF_MS     15.0 // average (with deblocking skipped) below this: deblock again
+#define DEC_AVG_WEIGHT  0.1  // running average over ~10 frames
+static double g_dec_avg, g_dec_max;
+static uint32_t g_over, g_skipped;
+static bool g_skip_deblock;
 
 static double now_ms(void)
 {
@@ -131,8 +143,28 @@ bool video_push(const uint8_t *buf, size_t size)
 		}
 		publish(g_frame);
 	}
-	g_dec_ms += now_ms() - t0;
+	double ms = now_ms() - t0;
+	g_dec_ms += ms;
 	g_dec_n++;
+	if(ms > g_dec_max)
+		g_dec_max = ms;
+	if(ms > DEC_BUDGET_MS)
+		g_over++;
+	if(g_skip_deblock)
+		g_skipped++;
+	g_dec_avg = g_dec_avg ? g_dec_avg + DEC_AVG_WEIGHT * (ms - g_dec_avg) : ms;
+	if(!g_skip_deblock && g_dec_avg > SKIP_ON_MS)
+	{
+		g_skip_deblock = true;
+		g_ctx->skip_loop_filter = AVDISCARD_ALL;
+		logf_("video: decode avg %.1f ms, deblocking off", g_dec_avg);
+	}
+	else if(g_skip_deblock && g_dec_avg < SKIP_OFF_MS)
+	{
+		g_skip_deblock = false;
+		g_ctx->skip_loop_filter = AVDISCARD_DEFAULT;
+		logf_("video: decode avg %.1f ms, deblocking on", g_dec_avg);
+	}
 	return ok;
 }
 
@@ -173,4 +205,13 @@ void video_stats(double *decode_ms, double *upload_ms, uint32_t *decoded, uint32
 	*shown = g_up_n;
 	g_dec_ms = g_up_ms = 0;
 	g_dec_n = g_up_n = 0;
+}
+
+void video_load_stats(double *max_ms, uint32_t *over_budget, uint32_t *deblock_skipped)
+{
+	*max_ms = g_dec_max;
+	*over_budget = g_over;
+	*deblock_skipped = g_skipped;
+	g_dec_max = 0;
+	g_over = g_skipped = 0;
 }
