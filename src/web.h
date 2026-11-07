@@ -16,7 +16,9 @@ typedef struct
 	bool streaming;
 } WebStatus;
 
+// 06.07: up only while the link screen is shown
 bool web_start(void);
+void web_stop(void);
 void web_set_status(const WebStatus *st); // main loop, once a second
 const char *web_url(void);                 // http://<ps4 ip>:WEB_PORT/ (after web_start)
 

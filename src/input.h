@@ -16,12 +16,9 @@
 #define INPUT_SQUARE   0x8000
 #define INPUT_UP       0x0010
 #define INPUT_DOWN     0x0040
-#define INPUT_L3       0x0002
-#define INPUT_R3       0x0004
 
 bool input_init(void);
 uint32_t input_take_pressed(void);
-uint32_t input_held(void); // 06.02: the buttons down now (ORBIS_PAD_BUTTON_* bits)
 
 // 04.03, from the host (stream.c's event callback): DS4 motors (left = large/low, right = small/high),
 // the light bar, and the host's request to recentre the motion.

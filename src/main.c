@@ -274,8 +274,6 @@ int main(void)
 	// 03.04: the pad is ours (scePad), not SDL's: input.c streams it to the host
 	input_init();
 	audio_init(); // 04.01
-	// 06.01: the phone page (PSN sign-in + PIN); its address is the QR code of the link screen
-	web_start();
 	// 06.02: the screens: the HL2 port's GamepadUI-style painter, fonts shipped in the PKG
 	bool menu_ok = menu_init("/app0");
 
@@ -299,13 +297,13 @@ int main(void)
 	Host target;               // the console being linked / woken / connected
 	memset(&target, 0, sizeof(target));
 	StreamHost shost;
-	uint64_t deadline = 0, chord_since = 0, last_srch = 0;
+	uint64_t deadline = 0, last_srch = 0, linked_at = 0;
 	char notice_head[64] = "", notice_line[128] = "";
 	MenuModel model;
 	for(uint32_t frame = 0;; frame++)
 	{
 		uint64_t now = sceKernelGetProcessTime();
-		uint32_t pressed = input_take_pressed(), held = input_held();
+		uint32_t pressed = input_take_pressed();
 		if(app == APP_STREAM)
 			pressed = 0; // every button is the host's
 
@@ -375,6 +373,8 @@ int main(void)
 					if(!is_linked[sel])
 					{
 						regist_reset();
+						web_start(); // 06.07: the phone page, only while linking
+						linked_at = 0;
 						app = APP_LINK;
 					}
 					else if(!stream_host_load(target.addr, &shost))
@@ -397,15 +397,21 @@ int main(void)
 			case APP_LINK:
 				if(frame % 60 == 0 && now_target)
 					regist_poll(&g_chiaki_log, now_target->addr, now_target->name, now_target->target);
-				if(regist_state() == REGIST_OK && regist_host_known(target.addr))
+				// 06.08: the server lives exactly as long as this screen. After a link the screen stays 5 s,
+				// so the phone page gets to say "Linked" too, then goes back to the list.
+				if(!linked_at && regist_state() == REGIST_OK && regist_host_known(target.addr))
+					linked_at = now;
+				if((linked_at && now - linked_at > 5000000) || (pressed & INPUT_CIRCLE))
 				{
-					snprintf(notice_head, sizeof(notice_head), "Linked");
-					snprintf(notice_line, sizeof(notice_line), "%s is ready to play", target.name);
-					regist_reset();
+					if(linked_at)
+					{
+						snprintf(notice_head, sizeof(notice_head), "Linked");
+						snprintf(notice_line, sizeof(notice_line), "%s is ready to play", target.name);
+					}
+					linked_at = 0;
+					web_stop();
 					app = APP_MENU;
 				}
-				if(pressed & INPUT_CIRCLE)
-					app = APP_MENU;
 				break;
 			case APP_WAKE:
 				if(now_target && !strcmp(now_target->state, "ready"))
@@ -428,18 +434,10 @@ int main(void)
 			{
 				StreamState ss = stream_state();
 				if(ss == STREAM_CONNECTED && app == APP_CONNECT)
-				{
 					app = APP_STREAM;
-					chord_since = 0;
-				}
-				// back to the menu: L3 + R3 held for 1.5 s while playing, Circle while connecting
-				bool chord = (held & INPUT_L3) && (held & INPUT_R3);
-				if(app == APP_STREAM && chord && !chord_since)
-					chord_since = now;
-				if(!chord)
-					chord_since = 0;
-				bool leave = (app == APP_STREAM && chord_since && now - chord_since > 1500000)
-					|| (app == APP_CONNECT && (pressed & INPUT_CIRCLE));
+				// Circle cancels while connecting; a game is left with the PS button (the app closes) or when the
+				// host ends the session. 06.09: no L3 + R3 chord: games use it.
+				bool leave = app == APP_CONNECT && (pressed & INPUT_CIRCLE);
 				if(ss == STREAM_QUIT || leave)
 				{
 					if(ss == STREAM_QUIT && !leave)
@@ -516,7 +514,9 @@ int main(void)
 			snprintf(model.lines[l++], 160, "3. On the %s: Settings > System > Remote Play > Link Device.", target.type);
 			snprintf(model.lines[l++], 160, "4. Type its PIN on the page and press Link.");
 			RegistState rs = regist_state();
-			if(rs == REGIST_RUNNING)
+			if(linked_at)
+				snprintf(model.lines[l++], 160, "Linked! Going back to the list...");
+			else if(rs == REGIST_RUNNING)
 				snprintf(model.lines[l++], 160, "Linking...");
 			else if(rs == REGIST_FAILED)
 				snprintf(model.lines[l++], 160, "Linking failed: wrong or expired PIN? Get a new one and try again.");
@@ -530,8 +530,6 @@ int main(void)
 			snprintf(model.lines[0], 160, app == APP_WAKE ? "Waking up the console..." : "Connecting...");
 			if(app == APP_WAKE)
 				snprintf(model.lines[1], 160, "This takes up to a minute.");
-			else
-				snprintf(model.lines[1], 160, "In game: hold L3 + R3 to come back here.");
 		}
 		int uw = 0, uh = 0;
 		bool dirty = false;

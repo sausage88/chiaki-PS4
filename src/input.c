@@ -17,7 +17,7 @@
 void logf_(const char *fmt, ...);
 
 static int g_pad = -1;
-static volatile uint32_t g_pressed, g_held;
+static volatile uint32_t g_pressed;
 static ChiakiThread g_thread;
 static volatile bool g_motion_reset;
 #define HAPTIC_HOLD_US 60000      // 04.05: no haptics frame this long → motors off
@@ -95,7 +95,6 @@ static void *input_thread(void *user)
 		{
 			uint32_t b = d.buttons;
 			g_pressed |= b & ~prev;
-			g_held = b;
 			prev = b;
 
 			st.buttons = 0;
@@ -269,9 +268,4 @@ void input_haptics_frame(const uint8_t *buf, size_t size)
 	input_rumble(lg, sm);
 	g_haptic_us = sceKernelGetProcessTime();
 	g_haptic_on = true;
-}
-
-uint32_t input_held(void)
-{
-	return g_held;
 }

@@ -353,7 +353,7 @@ void Ui_PaintHelp(UiCanvas *c, const UiHelpView *v) {
   title(c, v->title);
   const int x = Ui_P(c, 64), size = Ui_P(c, 16), lineH = Ui_LineH(kUiNoto, size);
   int y = Ui_P(c, 120);
-  const int qrSize = c->h / 4;
+  const int qrSize = c->h * 2 / 5; /* chiakiPs4: bigger than the HL2 port's quarter, read from a sofa */
   const int side = v->url ? qr(c, c->w - x - qrSize, y, qrSize, v->url) : 0; /* chiakiPs4: a screen without a code */
   if (side)
     Ui_Text(c, kUiNoto, Ui_P(c, 14), c->w - x - side, y + side + Ui_P(c, 4), v->qrCaption, kText);

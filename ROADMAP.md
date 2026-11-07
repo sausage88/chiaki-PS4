@@ -116,7 +116,12 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   - musl's **`SOCK_NONBLOCK` (04000) is Linux's**: curl ORs it into `socket()`'s type and the kernel refuses
     (every connect "failed after 0 ms"); `orbis_compat.h` undefines it, wraps `fcntl` (SO_NBIO fallback) and
     curl is built without eventfd, `_fseeki64`, `stropts.h`;
-  - L3 + R3 held 1.5 s leaves a game for the menu.
+  - (06.09: the L3 + R3 chord back to the menu is gone: games use it. A game ends with the PS button or the host.)
+
+- **06.09** (2026-11-07): the phone server lives exactly while the QR screen is up (06.07–06.08; 5 s of
+  "Linked!" after a link), the QR code is 2/5 of the screen high. Linking again from scratch worked (06.08:
+  AccountID, `regist: OK`), but then every session request got **`0x80108b13`**, a reason chiaki-ng does not
+  know: open, possibly the PS5 still busy with the link (its PIN screen) or holding the old link too.
 
 ## Rungs
 

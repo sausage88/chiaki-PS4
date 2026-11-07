@@ -372,12 +372,23 @@ static void handle(int s)
 		reply(s, "404 Not Found", "text/plain", "not found");
 }
 
+static volatile bool g_stop;
+static bool g_running;
+static int g_listen = -1;
+
 static void *web_thread(void *user)
 {
-	int ls = (int)(intptr_t)user;
-	for(;;)
+	(void)user;
+	// 06.07: select with a timeout, so web_stop is noticed within half a second
+	while(!g_stop)
 	{
-		int s = accept(ls, NULL, NULL);
+		fd_set rd;
+		FD_ZERO(&rd);
+		FD_SET(g_listen, &rd);
+		struct timeval tv = { .tv_sec = 0, .tv_usec = 500000 };
+		if(select(g_listen + 1, &rd, NULL, NULL, &tv) <= 0)
+			continue;
+		int s = accept(g_listen, NULL, NULL);
 		if(s < 0)
 			continue;
 		handle(s);
@@ -388,7 +399,11 @@ static void *web_thread(void *user)
 
 bool web_start(void)
 {
-	chiaki_mutex_init(&g_mutex, false);
+	static bool mutex_ok;
+	if(!mutex_ok)
+		mutex_ok = chiaki_mutex_init(&g_mutex, false) == CHIAKI_ERR_SUCCESS;
+	if(g_running)
+		return true;
 	int ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	int one = 1;
 	setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
@@ -396,6 +411,8 @@ bool web_start(void)
 	if(ls < 0 || bind(ls, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(ls, 4) < 0)
 	{
 		logf_("web: cannot listen on %d", WEB_PORT);
+		if(ls >= 0)
+			close(ls);
 		return false;
 	}
 	struct ifaddrs *ifa;
@@ -406,6 +423,33 @@ bool web_start(void)
 		chiakips4_freeifaddrs(ifa);
 	}
 	snprintf(g_url, sizeof(g_url), "http://%s:%d/", ip, WEB_PORT);
-	logf_("web: %s", g_url);
-	return chiaki_thread_create(&g_thread, web_thread, (void *)(intptr_t)ls) == CHIAKI_ERR_SUCCESS;
+	g_listen = ls;
+	g_stop = false;
+	// a fresh page for each linking
+	chiaki_mutex_lock(&g_mutex);
+	g_last_msg[0] = g_last_pin[0] = g_last_redirect[0] = '\0';
+	g_msg_kind = 0;
+	g_bad = BAD_NONE;
+	chiaki_mutex_unlock(&g_mutex);
+	if(chiaki_thread_create(&g_thread, web_thread, NULL) != CHIAKI_ERR_SUCCESS)
+	{
+		close(ls);
+		g_listen = -1;
+		return false;
+	}
+	g_running = true;
+	logf_("web: up at %s", g_url);
+	return true;
+}
+
+void web_stop(void)
+{
+	if(!g_running)
+		return;
+	g_stop = true;
+	chiaki_thread_join(&g_thread, NULL);
+	close(g_listen);
+	g_listen = -1;
+	g_running = false;
+	logf_("web: down");
 }
