@@ -90,6 +90,11 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   `input_haptics_frame` turns the mean amplitude per channel into the DS4 motors, as chiaki-ng's
   `PushHapticsFrame` does; motors off 60 ms after the last frame. The PS5's light bar colour goes to the DS4.
 
+- **04.08** (2026-11-07): the DualShock 4 **speaker gets nothing**: the PS5 does not send pad-speaker sound over
+  Remote Play. With `enable_dualsense` on, only audio sub-types 0x00 (main Opus) and 0x02 (haptics) arrive
+  (04.06, a takion probe); with it off, only 0x00, the speaker sounds still missing (owner) and no vibration
+  at all (04.07). chiaki-ng has no pad-speaker path either. `enable_dualsense` stays on for the vibration.
+
 ## Rungs
 
 1. **00.0x: discovery and network.** Confirm that the PS4 broadcast reaches the PS5 Pro and the reply comes back.

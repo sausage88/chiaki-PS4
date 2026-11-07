@@ -198,6 +198,8 @@ bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h)
 	info.packet_loss_max = 0.05;
 	// 04.05: present as a DualSense, as chiaki-ng does: games then send haptics (input_haptics_frame)
 	// instead of nothing; plain rumble events stay handled too.
+	// The pad speaker does not come over Remote Play either way: with this on only audio sub-types 0x00 (main)
+	// and 0x02 (haptics) arrive (04.06); off, only 0x00, still without the speaker sounds, and no vibration (04.07).
 	info.enable_dualsense = true;
 	info.enable_idr_on_fec_failure = true;
 
