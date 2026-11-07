@@ -22,7 +22,7 @@ CHIAKI_LIB_SRCS := $(filter-out $(addprefix $(CHIAKI)/lib/src/,$(addsuffix .c,$(
 $(GEN)/patched/%.c: $(CHIAKI)/lib/src/%.c $(CHIAKI_PATCHES)
 	@mkdir -p $(dir $@)
 	cp $< $@.tmp
-	for p in patches/chiaki-ng/$*-*.patch; do patch -s -p1 -d $(dir $@) $(notdir $@).tmp < $$p || exit 1; done
+	for p in patches/chiaki-ng/$*-*.patch; do test -s $$p && patch -s -p1 -d $(dir $@) $(notdir $@).tmp < $$p || exit 1; done
 	mv $@.tmp $@
 
 CHIAKI_SRCS := $(CHIAKI_LIB_SRCS) \

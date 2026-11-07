@@ -3,11 +3,23 @@
 #ifndef CHIAKIPS4_ORBIS_COMPAT_H
 #define CHIAKIPS4_ORBIS_COMPAT_H
 
+// 03.02: OpenOrbis' musl headers give pthread_mutexattr_t / pthread_condattr_t 4 bytes, but libkernel
+// (FreeBSD libthr) stores a pointer there: pthread_condattr_init(&attr) wrote 8 bytes into a 4-byte stack
+// slot, and chiaki_session_init (chiaki_cond_init) died in __stack_chk_fail with no signal. Define them
+// pointer-sized before musl's bits/alltypes.h does (it skips a type whose __DEFINED_ guard is set);
+// this header is force-included first into every chiaki TU, so it must stay above all includes.
+typedef struct { void *__p; } pthread_mutexattr_t;
+#define __DEFINED_pthread_mutexattr_t
+typedef struct { void *__p; } pthread_condattr_t;
+#define __DEFINED_pthread_condattr_t
+
 #include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <time.h>
+
+_Static_assert(sizeof(pthread_condattr_t) == 8 && sizeof(pthread_mutexattr_t) == 8, "musl attr types won");
 
 // libc getifaddrs fails on Orbis ("Protocol not supported"), and utils.h's FreeBSD broadcast path needs
 // it (01.03). One interface from sceNetCtlGetInfo instead; see orbis_compat.c.
@@ -47,5 +59,6 @@ int chiakips4_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void
 // non-blocking", 02.05). sock.c's chiaki_socket_set_nonblock calls this instead
 // (patches/chiaki-ng/sock-nonblock.patch): fcntl, then SCE_NET_SO_NBIO, then FIONBIO.
 int chiakips4_socket_set_nonblock(int sock, int nonblock);
+
 
 #endif

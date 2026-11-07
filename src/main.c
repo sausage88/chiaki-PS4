@@ -28,6 +28,7 @@
 #include <chiaki/thread.h>
 
 #include "regist.h"
+#include "stream.h"
 
 #define LOG_DIR  "/data/chiakips4"
 #define LOG_PATH LOG_DIR "/boot.log"
@@ -262,11 +263,22 @@ int main(void)
 	// failed. Registration (02.01): purple = running, cyan = the PS5 is registered, orange = it failed.
 	// Cross rescans.
 	bool ps5_known = false;
+	// 03.01: once the PS5 is registered, wake it if needed and start a session on our own
+	bool want_stream = true, stream_started = false, woke = false;
+	StreamHost shost;
 	for(uint32_t frame = 0;; frame++)
 	{
 		SDL_Event ev;
 		while(SDL_PollEvent(&ev))
 		{
+			// 03.01: Triangle (re)starts the session, Circle stops it
+			if(ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y)
+				want_stream = true, stream_started = false;
+			if(ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_B)
+			{
+				want_stream = false;
+				stream_stop();
+			}
 			if(disc_ok && ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_A)
 			{
 				chiaki_mutex_lock(&g_hosts_mutex);
@@ -294,10 +306,47 @@ int main(void)
 				logf_("regist: %s is registered", ps5_host.addr);
 			ps5_known = known;
 		}
+		if(ps5 && ps5_known && want_stream && !stream_started && frame % 60 == 30)
+		{
+			if(!stream_host_load(ps5_host.addr, &shost))
+			{
+				logf_("stream: no keys for %s in hosts.txt", ps5_host.addr);
+				want_stream = false;
+			}
+			else if(strcmp(ps5_host.state, "ready"))
+			{
+				if(!woke)
+				{
+					ChiakiErrorCode werr = chiaki_discovery_wakeup(&g_chiaki_log, &disc, ps5_host.addr,
+						stream_host_credential(&shost), shost.ps5);
+					logf_("stream: %s is %s, wakeup: %s", ps5_host.addr, ps5_host.state, chiaki_error_string(werr));
+					woke = true;
+				}
+				// the host list keeps the first answer: forget it and ask again until the PS5 says ready
+				chiaki_mutex_lock(&g_hosts_mutex);
+				g_host_count = 0;
+				chiaki_mutex_unlock(&g_hosts_mutex);
+				send_srch(&disc);
+			}
+			else
+			{
+				stream_started = true;
+				stream_start(&g_chiaki_log, ps5_host.addr, &shost);
+			}
+		}
+		StreamState ss = stream_state();
+		uint32_t sframes = stream_frames();
 		RegistState rs = regist_state();
 		if(ren)
 		{
-			if(rs == REGIST_RUNNING)
+			// 03.01 stream: gray = connecting, connected = blue whose green pulses with every frame, magenta = quit
+			if(ss == STREAM_CONNECTING)
+				SDL_SetRenderDrawColor(ren, 0x50, 0x50, 0x50, 0xff);
+			else if(ss == STREAM_CONNECTED)
+				SDL_SetRenderDrawColor(ren, 0x10, (uint8_t)(sframes * 8), 0xc0, 0xff);
+			else if(ss == STREAM_QUIT)
+				SDL_SetRenderDrawColor(ren, 0xc0, 0x20, 0x80, 0xff);
+			else if(rs == REGIST_RUNNING)
 				SDL_SetRenderDrawColor(ren, 0x60, 0x20, 0x90, 0xff);
 			else if(rs == REGIST_FAILED)
 				SDL_SetRenderDrawColor(ren, 0xd0, 0x60, 0x10, 0xff);

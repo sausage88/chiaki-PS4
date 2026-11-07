@@ -39,6 +39,16 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   - defensive, not proven needed: a 1 MB stack for chiaki threads, a numeric-IP `getaddrinfo`, the crash handler
     on `sigaltstack`, and `boot.prev.log` kept across restarts.
 
+- **03.02 verified** (2026-11-07): a Remote Play session with the PS5 from the `hosts.txt` keys (`src/stream.c`),
+  720p30 H.264 at 10 Mbit/s. Log: `Takion connected`, `Senkusha determined outbound MTU 1454` (RTT 0.12 ms),
+  `stream: CONNECTED`, `300 frames, 470 KB, 0 lost`. The `stream.h264` dump is valid H.264 (Main, level 4.0,
+  SPS/PPS/IDR). No decoding yet. What it took:
+  - **OpenOrbis musl `pthread_condattr_t` / `pthread_mutexattr_t` are 4 bytes; libkernel writes 8** (a pointer).
+    `chiaki_cond_init` overflowed the stack and `__stack_chk_fail` killed `chiaki_session_init` silently
+    (03.01). `orbis_compat.h` typedefs both pointer-sized ahead of musl, with a `_Static_assert`;
+  - `IP_DONTFRAG` works (`Takion enabled Don't Fragment Bit`); `takion-dontfrag.patch` would only have
+    downgraded a failure to a warning.
+
 ## Rungs
 
 1. **00.0x: discovery and network.** Confirm that the PS4 broadcast reaches the PS5 Pro and the reply comes back.

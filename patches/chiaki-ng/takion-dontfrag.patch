@@ -1,0 +1,40 @@
+--- a/lib/src/takion.c
++++ b/lib/src/takion.c
+@@ -304,11 +304,17 @@
+ #ifndef NO_DONTFRAG
+ 			if(r < 0 && mac_dontfrag)
+ 			{
++#if defined(__ORBIS__)
++				// chiakiPs4: not fatal on Orbis; without DF the MTU probe may overestimate
++				CHIAKI_LOGW(takion->log, "Takion failed to setsockopt IP_DONTFRAG (errno %d), going on without it", errno);
++#else
+ 				CHIAKI_LOGE(takion->log, "Takion failed to setsockopt IP_MTU_DISCOVER: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
+ 				ret = CHIAKI_ERR_NETWORK;
+ 				goto error_sock;
++#endif
+ 			}
+-			CHIAKI_LOGI(takion->log, "Takion enabled Don't Fragment Bit");
++			else
++				CHIAKI_LOGI(takion->log, "Takion enabled Don't Fragment Bit");
+ #endif
+ 		}
+ 		else
+@@ -391,11 +397,17 @@
+ #ifndef NO_DONTFRAG
+ 			if(r < 0 && mac_dontfrag)
+ 			{
++#if defined(__ORBIS__)
++				// chiakiPs4: not fatal on Orbis; without DF the MTU probe may overestimate
++				CHIAKI_LOGW(takion->log, "Takion failed to setsockopt IP_DONTFRAG (errno %d), going on without it", errno);
++#else
+ 				CHIAKI_LOGE(takion->log, "Takion failed to setsockopt IP_MTU_DISCOVER: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
+ 				ret = CHIAKI_ERR_NETWORK;
+ 				goto error_sock;
++#endif
+ 			}
+-			CHIAKI_LOGI(takion->log, "Takion enabled Don't Fragment Bit");
++			else
++				CHIAKI_LOGI(takion->log, "Takion enabled Don't Fragment Bit");
+ #endif
+ 		}
+ 		else

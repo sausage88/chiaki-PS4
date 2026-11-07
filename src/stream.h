@@ -1,0 +1,41 @@
+// Remote Play session with a registered host (rung 03). 03.01: frames are counted and the first
+// STREAM_DUMP_MAX bytes of H.264 go to /data/chiakips4/stream.h264; no decoding yet.
+#ifndef CHIAKIPS4_STREAM_H
+#define CHIAKIPS4_STREAM_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <chiaki/log.h>
+
+#define CHIAKIPS4_STREAM_DUMP "/data/chiakips4/stream.h264"
+#define STREAM_DUMP_MAX       (16 * 1024 * 1024)
+
+typedef enum
+{
+	STREAM_IDLE,
+	STREAM_CONNECTING, // session thread runs, nothing from the host yet
+	STREAM_CONNECTED,  // CHIAKI_EVENT_CONNECTED
+	STREAM_QUIT,       // CHIAKI_EVENT_QUIT (or init/start failed)
+} StreamState;
+
+typedef struct
+{
+	char regist_key[16]; // rp_regist_key, as the session wants it (ASCII hex, \0-padded)
+	uint8_t rp_key[16];  // "morning"
+	int target;
+	bool ps5;
+} StreamHost;
+
+// Last [host] block in hosts.txt for host_addr.
+bool stream_host_load(const char *host_addr, StreamHost *out);
+
+// The wakeup credential: rp_regist_key read as a hex number (chiaki-ng discoverymanager.cpp).
+uint64_t stream_host_credential(const StreamHost *h);
+
+bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h);
+void stream_stop(void); // stop + join + fini; safe when idle
+StreamState stream_state(void);
+uint32_t stream_frames(void);
+
+#endif
