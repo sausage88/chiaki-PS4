@@ -405,8 +405,9 @@ int main(void)
 				{
 					if(linked_at)
 					{
-						snprintf(notice_head, sizeof(notice_head), "Linked");
-						snprintf(notice_line, sizeof(notice_line), "%s is ready to play", target.name);
+						snprintf(notice_head, sizeof(notice_head), "Linked %s", target.name);
+						// 06.10: the PS5 may leave its PIN screen open, and refuses sessions (0x80108b13) until it closes
+						snprintf(notice_line, sizeof(notice_line), "Close the Link Device screen on the PS5 if it is still open");
 					}
 					linked_at = 0;
 					web_stop();
@@ -515,7 +516,10 @@ int main(void)
 			snprintf(model.lines[l++], 160, "4. Type its PIN on the page and press Link.");
 			RegistState rs = regist_state();
 			if(linked_at)
+			{
 				snprintf(model.lines[l++], 160, "Linked! Going back to the list...");
+				snprintf(model.lines[l++], 160, "If the PIN is still shown on the %s, close that screen.", target.type);
+			}
 			else if(rs == REGIST_RUNNING)
 				snprintf(model.lines[l++], 160, "Linking...");
 			else if(rs == REGIST_FAILED)

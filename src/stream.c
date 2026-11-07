@@ -105,8 +105,16 @@ static void event_cb(ChiakiEvent *event, void *user)
 			logf_("stream: QUIT %s%s%s after %u frames, %llu bytes", chiaki_quit_reason_string(event->quit.reason),
 				event->quit.reason_str ? ": " : "", event->quit.reason_str ? event->quit.reason_str : "",
 				g_frames, (unsigned long long)g_bytes);
-			snprintf(g_quit, sizeof(g_quit), "%s%s%s", chiaki_quit_reason_string(event->quit.reason),
-				event->quit.reason_str ? ": " : "", event->quit.reason_str ? event->quit.reason_str : "");
+			// 06.10: what the user can do about it, where we know (session-reason-code.patch passes the PS5's code)
+			if(event->quit.reason_str && !strcmp(event->quit.reason_str, "0x80108b13"))
+				snprintf(g_quit, sizeof(g_quit), "Close the Link Device screen on the PS5, then connect again.");
+			else if(event->quit.reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE)
+				snprintf(g_quit, sizeof(g_quit), "Remote Play is in use by another device.");
+			else if(event->quit.reason == CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN)
+				snprintf(g_quit, sizeof(g_quit), "The console went to rest mode or shut down.");
+			else
+				snprintf(g_quit, sizeof(g_quit), "%s%s%s", chiaki_quit_reason_string(event->quit.reason),
+					event->quit.reason_str ? ": " : "", event->quit.reason_str ? event->quit.reason_str : "");
 			g_state = STREAM_QUIT;
 			break;
 		case CHIAKI_EVENT_LOGIN_PIN_REQUEST:

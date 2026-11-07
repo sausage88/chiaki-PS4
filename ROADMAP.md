@@ -121,7 +121,9 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
 - **06.09** (2026-11-07): the phone server lives exactly while the QR screen is up (06.07–06.08; 5 s of
   "Linked!" after a link), the QR code is 2/5 of the screen high. Linking again from scratch worked (06.08:
   AccountID, `regist: OK`), but then every session request got **`0x80108b13`**, a reason chiaki-ng does not
-  know: open, possibly the PS5 still busy with the link (its PIN screen) or holding the old link too.
+  know: **the PS5's Link Device (PIN) screen was still open** (owner: closing it fixed it). The PS5 does not
+  always close it after a link. 06.10: `session-reason-code.patch` passes unknown codes to the app, which says
+  "Close the Link Device screen on the PS5, then connect again"; the Linked notice reminds of it too.
 
 ## Rungs
 
