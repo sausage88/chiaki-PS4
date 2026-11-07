@@ -63,6 +63,20 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   While a session is up, every button goes to the host. Log: ~12 fps on screen, but in busy scenes the
   decode climbs to 32-38 ms per 720p frame (10 Mbit/s): past 33 ms the decoder falls behind 30 fps.
 
+- **03.10 verified** (2026-11-07): the picture is smooth (owner: "Smooth"). The video goes through **Piglet**, the
+  PS4 system GLES2 (`src/display.c`, as Lumen's `piglet_gfx.c`). Log: getting a frame on screen 2.5-3 ms (was ~30),
+  300 of 300 frames shown, decode 12-20 ms. What it took (03.05-03.09):
+  - Piglet needs **system caps**: `create-fself --authinfo` (Lumen's), `ATTRIBUTE 32`, `CATEGORY gde`. With game
+    caps `eglGetDisplay` gives `EGL_NO_DISPLAY` (03.05);
+  - with system caps nothing loads for us: `sceSysmoduleLoadModule(RANDOM)` died (03.06), so libSceRandom is
+    loaded by path from `/<sandbox word>/common/lib/`. Then the first `sceNetCtlGetInfo` was CE-34878 (03.07):
+    the network is brought up by hand (NET/NETCTL internal modules, `sceNetInit`, a pool, `sceNetCtlInit`);
+  - `eglSwapInterval(1)`: the first `eglSwapBuffers` never returned (03.09). At 0 it returns at once;
+  - no SDL / VideoOut any more (Lumen keeps VideoOut out next to Piglet);
+  - this firmware has **no runtime shader compiler** (`libSceShaccVSH.sprx` = 0x80020002, `glCompileShader`
+    fails), so YUV→RGBA is swscale on the CPU (~2.5 ms for 720p) and the system's precompiled `texmap`
+    shader draws it. The YUV shader path stays in for firmwares that can compile.
+
 ## Rungs
 
 1. **00.0x: discovery and network.** Confirm that the PS4 broadcast reaches the PS5 Pro and the reply comes back.

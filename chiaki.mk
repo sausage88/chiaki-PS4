@@ -84,10 +84,10 @@ build/libchiaki.a: $(CHIAKI_OBJS)
 # build/deps/pacbrew; nothing is rebuilt.
 PACBREW_SYSROOT ?= $(HOME)/repositories/lumen/third_party/pacbrew/sysroot
 PACBREW         := build/deps/pacbrew
-FFMPEG_LIBS     := $(PACBREW)/lib/libavcodec.a $(PACBREW)/lib/libswresample.a $(PACBREW)/lib/libavutil.a $(PACBREW)/lib/libz.a
+FFMPEG_LIBS     := $(PACBREW)/lib/libswscale.a $(PACBREW)/lib/libavcodec.a $(PACBREW)/lib/libswresample.a $(PACBREW)/lib/libavutil.a $(PACBREW)/lib/libz.a
 
 $(FFMPEG_LIBS): chiaki.mk
 	@test -f $(PACBREW_SYSROOT)/lib/libavcodec.a || { echo "PACBREW_SYSROOT=$(PACBREW_SYSROOT): no libavcodec.a (Lumen's third_party/pacbrew/sysroot)"; exit 1; }
 	rm -rf $(PACBREW) && mkdir -p $(PACBREW)/lib $(PACBREW)/include
-	cp $(addprefix $(PACBREW_SYSROOT)/lib/,libavcodec.a libswresample.a libavutil.a libz.a) $(PACBREW)/lib/
-	cp -R $(addprefix $(PACBREW_SYSROOT)/include/,libavcodec libavutil zlib.h zconf.h) $(PACBREW)/include/
+	cp $(addprefix $(PACBREW_SYSROOT)/lib/,libswscale.a libavcodec.a libswresample.a libavutil.a libz.a) $(PACBREW)/lib/
+	cp -R $(addprefix $(PACBREW_SYSROOT)/include/,libavcodec libavutil libswscale zlib.h zconf.h) $(PACBREW)/include/

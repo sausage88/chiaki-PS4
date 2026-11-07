@@ -5,7 +5,7 @@
 #   make account-id    → PSN AccountID (once; put it in local.env as CHIAKI_ACCOUNT_ID)
 #   make regist PIN=…  → register with the PS5 while the app runs
 
-VERSION    := 03.04
+VERSION    := 03.10
 TITLE      := chiaki PS4
 TITLE_ID   := CHKI00001
 CONTENT_ID := IV0000-CHKI00001_00-CHIAKIPS40000000
@@ -42,7 +42,7 @@ CFLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -std=
 
 LDFLAGS := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
 	$(TOOLCHAIN)/lib/crt1.o -L$(TOOLCHAIN)/lib \
-	-lSDL2 -lScePad -lSceUserService -lSceSysmodule -lSceVideoOut -lSceAudioOut \
+	-lScePigletv2VSH -lScePrecompiledShaders -lScePad -lSceUserService -lSceSysmodule -lSceAudioOut \
 	-lSceNet -lSceNetCtl -lSceRandom -lSceSystemService -lkernel -lc -lc++ -lpthread -lm
 
 SRCS := $(wildcard src/*.c)
@@ -61,20 +61,25 @@ $(INTDIR)/%.o: src/%.c Makefile | $(INTDIR)
 
 $(OBJS): $(GEN)/chiaki/config.h $(GEN)/takion.pb.h $(FFMPEG_LIBS)
 
-eboot.bin: $(OBJS) $(CHIAKI_LIBS) $(FFMPEG_LIBS)
+eboot.bin: $(OBJS) $(CHIAKI_LIBS) $(FFMPEG_LIBS) Makefile
 	$(LD) $(OBJS) $(CHIAKI_LIBS) $(FFMPEG_LIBS) -o $(INTDIR)/eboot.elf $(LDFLAGS)
-	$(CDIRBIN)/$(FSELF) -in=$(INTDIR)/eboot.elf -out=$(INTDIR)/eboot.oelf --eboot eboot.bin --paid 0x3800000000000011
+	$(CDIRBIN)/$(FSELF) -in=$(INTDIR)/eboot.elf -out=$(INTDIR)/eboot.oelf --eboot eboot.bin --paid 0x3800000000000011 \
+		--authinfo $(AUTHINFO)
 
 sce_sys/about/right.sprx sce_module/%.prx:
 	mkdir -p $(dir $@)
 	cp -f $(TOOLCHAIN)/samples/hello_world/$@ $@
 
+# 03.06: Piglet (libScePigletv2VSH) gave EGL_NO_DISPLAY in 03.05 with plain game caps. Lumen, whose Piglet
+# works, signs with these system caps and sets ATTRIBUTE 32 / CATEGORY gde (as SysHUD / Apollo do).
+AUTHINFO := 000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+
 sce_sys/param.sfo: Makefile
 	$(CDIRBIN)/PkgTool.Core sfo_new $@
 	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
 	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
-	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
-	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gd'
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 32
+	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gde'
 	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(CONTENT_ID)'
 	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
 	$(CDIRBIN)/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0

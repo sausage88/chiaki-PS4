@@ -22,9 +22,6 @@ static uint8_t *g_yuv;
 static int g_w, g_h;
 static uint32_t g_seq, g_shown_seq;
 
-static SDL_Texture *g_tex;
-static int g_tex_w, g_tex_h;
-
 static double g_dec_ms, g_up_ms;
 static uint32_t g_dec_n, g_up_n;
 
@@ -75,11 +72,6 @@ void video_fini(void)
 	avcodec_free_context(&g_ctx);
 	av_packet_free(&g_pkt);
 	av_frame_free(&g_frame);
-	if(g_tex)
-	{
-		SDL_DestroyTexture(g_tex);
-		g_tex = NULL;
-	}
 }
 
 static void publish(const AVFrame *f)
@@ -144,7 +136,7 @@ bool video_push(const uint8_t *buf, size_t size)
 	return ok;
 }
 
-bool video_present(SDL_Renderer *ren)
+bool video_frame_lock(const uint8_t **yuv, int *w, int *h, bool *fresh)
 {
 	if(!g_mutex_ok)
 		return false;
@@ -154,35 +146,23 @@ bool video_present(SDL_Renderer *ren)
 		chiaki_mutex_unlock(&g_mutex);
 		return false;
 	}
-	double t0 = now_ms();
-	if(!g_tex || g_tex_w != g_w || g_tex_h != g_h)
-	{
-		if(g_tex)
-			SDL_DestroyTexture(g_tex);
-		g_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STREAMING, g_w, g_h);
-		g_tex_w = g_w;
-		g_tex_h = g_h;
-		if(!g_tex)
-			logf_("video: SDL_CreateTexture failed: %s", SDL_GetError());
-		g_shown_seq = g_seq - 1;
-	}
-	bool fresh = g_seq != g_shown_seq;
-	if(g_tex && fresh)
-	{
-		size_t ysz = (size_t)g_w * g_h, csz = (size_t)(g_w / 2) * (g_h / 2);
-		SDL_UpdateYUVTexture(g_tex, NULL, g_yuv, g_w, g_yuv + ysz, g_w / 2, g_yuv + ysz + csz, g_w / 2);
-		g_shown_seq = g_seq;
-	}
-	chiaki_mutex_unlock(&g_mutex);
-	if(!g_tex)
-		return false;
-	SDL_RenderCopy(ren, g_tex, NULL, NULL); // the software renderer stretches 720p to the window here
-	if(fresh)
-	{
-		g_up_ms += now_ms() - t0;
-		g_up_n++;
-	}
+	*yuv = g_yuv;
+	*w = g_w;
+	*h = g_h;
+	*fresh = g_seq != g_shown_seq;
+	g_shown_seq = g_seq;
 	return true;
+}
+
+void video_frame_unlock(void)
+{
+	chiaki_mutex_unlock(&g_mutex);
+}
+
+void video_note_upload(double ms)
+{
+	g_up_ms += ms;
+	g_up_n++;
 }
 
 void video_stats(double *decode_ms, double *upload_ms, uint32_t *decoded, uint32_t *shown)

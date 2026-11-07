@@ -15,9 +15,10 @@
 
 #include "chiaki/orbis_compat.h"
 
-#include <SDL2/SDL.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/libkernel.h>
+#include <orbis/Net.h>
+#include <orbis/NetCtl.h>
 
 #include <chiaki/common.h>
 #include <chiaki/discovery.h>
@@ -31,6 +32,7 @@
 #include "stream.h"
 #include "video.h"
 #include "input.h"
+#include "display.h"
 
 #define LOG_DIR  "/data/chiakips4"
 #define LOG_PATH LOG_DIR "/boot.log"
@@ -187,6 +189,7 @@ static void thread_start_cb(ChiakiThreadName name, void *user)
 }
 
 int sceRandomGetRandomNumber(void *buf, size_t size);
+const char *sceKernelGetFsSandboxRandomWord(void);
 
 // 01.02: chiaki_lib_init never returned in 01.01; take its steps one at a time.
 static void lib_init_steps(void)
@@ -210,9 +213,27 @@ int main(void)
 	g_log = fopen(LOG_PATH, "w");
 	logf_("chiakiPs4 " CHIAKIPS4_VERSION " boot, main=%p", (void *)&main);
 	install_crash_handler();
+	logf_("crash handler installed");
 	// 01.03: libSceRandom is not loaded by default; calling it unloaded hung 01.02 with no signal.
-	// mbedtls' entropy (src/chiaki/entropy_orbis.c) needs it.
-	logf_("sysmodule RANDOM: %#x", sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM));
+	// mbedtls' entropy (src/chiaki/entropy_orbis.c) needs it. 03.07: with the system caps of 03.06 the app
+	// died right here, so load it by path from the sandbox's common/lib first (as Piglet is loaded).
+	{
+		char path[256];
+		const char *word = sceKernelGetFsSandboxRandomWord();
+		snprintf(path, sizeof(path), "/%s/common/lib/libSceRandom.sprx", word ? word : "");
+		int start = 0;
+		int h = sceKernelLoadStartModule(path, 0, 0, 0, 0, &start);
+		logf_("libSceRandom by path: %#x", (unsigned)h);
+		if(h < 0)
+			logf_("sysmodule RANDOM: %#x", sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM));
+	}
+
+	// 03.07: with system caps (03.06) nothing loads the network for us: the first sceNetCtlGetInfo was
+	// CE-34878. Lumen's net_init.c sequence.
+	logf_("net: NET %#x, NETCTL %#x", sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET),
+		sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NETCTL));
+	logf_("net: sceNetInit %#x, pool %d, sceNetCtlInit %#x", sceNetInit(), sceNetPoolCreate("chiakips4", 512 * 1024, 0),
+		sceNetCtlInit());
 
 	chiaki_log_init(&g_chiaki_log, CHIAKI_LOG_ALL & ~CHIAKI_LOG_VERBOSE, chiaki_log_cb, NULL);
 	chiaki_thread_set_affinity_cb(thread_start_cb, NULL);
@@ -233,16 +254,9 @@ int main(void)
 	}
 	chiaki_mutex_init(&g_hosts_mutex, false);
 
-	if(SDL_Init(SDL_INIT_VIDEO) < 0)
-	{
-		logf_("SDL_Init failed: %s", SDL_GetError());
-		for(;;)
-			sceKernelUsleep(1000000);
-	}
-	SDL_Window *win = SDL_CreateWindow("chiakiPs4", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 1920, 1080, 0);
-	SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE) : NULL;
-	if(!ren)
-		logf_("SDL window/renderer failed: %s", SDL_GetError());
+	// 03.05: Piglet (GPU); 03.10: no SDL / VideoOut any more
+	display_init();
+	logf_("display: %s", display_backend());
 	// 03.04: the pad is ours (scePad), not SDL's: input.c streams it to the host
 	input_init();
 
@@ -269,9 +283,6 @@ int main(void)
 	StreamHost shost;
 	for(uint32_t frame = 0;; frame++)
 	{
-		SDL_Event ev;
-		while(SDL_PollEvent(&ev))
-			;
 		// Our menu keys, only while no session is up (then every button goes to the host):
 		// Triangle (re)starts the session, Circle stops it, Cross rescans.
 		uint32_t pressed = input_take_pressed();
@@ -303,6 +314,8 @@ int main(void)
 			}
 		chiaki_mutex_unlock(&g_hosts_mutex);
 		// once a second: is the PS5 in hosts.txt, and is there a regist.txt from the Mac
+		if(frame < 3 || frame % 600 == 0)
+			logf_("loop: frame %u, ps5 %d", frame, ps5);
 		if(ps5 && frame % 60 == 0)
 		{
 			regist_poll(&g_chiaki_log, ps5_host.addr, ps5_host.name, ps5_host.target);
@@ -342,46 +355,36 @@ int main(void)
 		StreamState ss = stream_state();
 		uint32_t sframes = stream_frames();
 		RegistState rs = regist_state();
-		if(ren)
 		{
+			uint8_t cr, cg, cb;
+#define COLOR(r_, g_, b_) (cr = (r_), cg = (g_), cb = (b_))
 			// 03.01 stream: gray = connecting, connected = blue whose green pulses with every frame, magenta = quit
-			// 03.03: once frames decode, the picture replaces the status colours
-			bool shown = ss == STREAM_CONNECTED && video_present(ren);
 			if(ss == STREAM_CONNECTING)
-				SDL_SetRenderDrawColor(ren, 0x50, 0x50, 0x50, 0xff);
+				COLOR(0x50, 0x50, 0x50);
 			else if(ss == STREAM_CONNECTED)
-				SDL_SetRenderDrawColor(ren, 0x10, (uint8_t)(sframes * 8), 0xc0, 0xff);
+				COLOR(0x10, (uint8_t)(sframes * 8), 0xc0);
 			else if(ss == STREAM_QUIT)
-				SDL_SetRenderDrawColor(ren, 0xc0, 0x20, 0x80, 0xff);
+				COLOR(0xc0, 0x20, 0x80);
 			else if(rs == REGIST_RUNNING)
-				SDL_SetRenderDrawColor(ren, 0x60, 0x20, 0x90, 0xff);
+				COLOR(0x60, 0x20, 0x90);
 			else if(rs == REGIST_FAILED)
-				SDL_SetRenderDrawColor(ren, 0xd0, 0x60, 0x10, 0xff);
+				COLOR(0xd0, 0x60, 0x10);
 			else if(ps5 && (rs == REGIST_OK || ps5_known))
-				SDL_SetRenderDrawColor(ren, 0x10, 0x90, 0xa0, 0xff);
+				COLOR(0x10, 0x90, 0xa0);
 			else if(!disc_ok)
-				SDL_SetRenderDrawColor(ren, 0x90, 0x10, 0x10, 0xff);
+				COLOR(0x90, 0x10, 0x10);
 			else if(ps5)
-				SDL_SetRenderDrawColor(ren, 0x10, 0x80, 0x30, 0xff);
+				COLOR(0x10, 0x80, 0x30);
 			else if(count)
-				SDL_SetRenderDrawColor(ren, 0xa0, 0x90, 0x10, 0xff);
+				COLOR(0xa0, 0x90, 0x10);
 			else
-				SDL_SetRenderDrawColor(ren, 0x10, 0x18, 0x40, 0xff);
-			if(!shown)
-			{
-				SDL_RenderClear(ren);
-				// one white bar per host found
-				SDL_SetRenderDrawColor(ren, 0xff, 0xff, 0xff, 0xff);
-				for(int i = 0; i < count; i++)
-				{
-					SDL_Rect r = { 160, 160 + i * 90, 600, 60 };
-					SDL_RenderFillRect(ren, &r);
-				}
-			}
-			SDL_RenderPresent(ren);
+				COLOR(0x10, 0x18, 0x40);
+#undef COLOR
+			// 03.03: once frames decode, the picture replaces the status colours
+			display_frame(cr, cg, cb, count, ss == STREAM_CONNECTED);
 		}
-		// while streaming, drawing (~30 ms) is the pace; the 16 ms nap is only for the menu
-		SDL_Delay(stream_state() == STREAM_CONNECTED ? 1 : 16);
+		// while streaming, drawing is the pace (Piglet: vsync); the 16 ms nap is only for the menu
+		sceKernelUsleep(stream_state() == STREAM_CONNECTED ? 1000 : 16000);
 	}
 	return 0;
 }
