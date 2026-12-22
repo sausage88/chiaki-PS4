@@ -281,6 +281,7 @@ int main(void)
 	// 06.02: the screens: the HL2 port's GamepadUI-style painter, fonts shipped in the PKG
 	bool menu_ok = menu_init("/app0");
 	// 06.11: the PS5s of the signed-in PSN account, for Remote Play over the internet
+	stream_load_settings(); // 06.16
 	remote_init(&g_chiaki_log);
 	remote_refresh();
 
@@ -393,6 +394,9 @@ int main(void)
 					sel--;
 				if((pressed & INPUT_DOWN) && sel + 1 < total)
 					sel++;
+				if(pressed & (INPUT_LEFT | INPUT_RIGHT))
+					stream_set_quality((StreamQuality)((stream_quality() + ((pressed & INPUT_RIGHT) ? 1 : QUALITY_COUNT - 1))
+						% QUALITY_COUNT));
 				if(pressed & INPUT_TRIANGLE)
 				{
 					chiaki_mutex_lock(&g_hosts_mutex);
@@ -624,6 +628,7 @@ int main(void)
 					: !strcmp(hosts[sel].state, "ready") ? "Connect" : "Wake up and connect");
 			else if(sel < total)
 				snprintf(model.cross, sizeof(model.cross), "%s", psn_ready ? "Connect over the internet" : "Sign in to PSN");
+			snprintf(model.quality, sizeof(model.quality), "%s", stream_quality_name(stream_quality()));
 			if(sel < count && !psn_ready)
 				snprintf(model.square, sizeof(model.square), "Set up internet play");
 			else if(sel < count && lan_psn[sel] >= 0)

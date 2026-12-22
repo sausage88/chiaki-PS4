@@ -32,6 +32,13 @@ bool stream_host_load(const char *host_addr, StreamHost *out);
 // The wakeup credential: rp_regist_key read as a hex number (chiaki-ng discoverymanager.cpp).
 uint64_t stream_host_credential(const StreamHost *h);
 
+// 06.16: the picture asked of the PS5, chosen in the menu, kept in /data/chiakips4/settings.txt
+typedef enum { QUALITY_720P30, QUALITY_720P60, QUALITY_1080P30, QUALITY_1080P60, QUALITY_COUNT } StreamQuality;
+void stream_load_settings(void);
+StreamQuality stream_quality(void);
+void stream_set_quality(StreamQuality q); // saved
+const char *stream_quality_name(StreamQuality q); // "720p 30 fps"
+
 bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h);
 // 06.11: over the internet: hp from remote.c (its control hole punched), the PSN AccountID (base64).
 // The session owns hp from here, also when the start fails.

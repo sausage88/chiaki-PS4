@@ -16,6 +16,8 @@
 #define INPUT_SQUARE   0x8000
 #define INPUT_UP       0x0010
 #define INPUT_DOWN     0x0040
+#define INPUT_LEFT     0x0080 // 06.16: the video quality in the list
+#define INPUT_RIGHT    0x0020
 
 bool input_init(void);
 uint32_t input_take_pressed(void);

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <orbis/libkernel.h>
 #include <chiaki/base64.h>
 #include <chiaki/session.h>
 
@@ -26,6 +27,7 @@ static bool g_session_mutex_ok;
 static volatile StreamState g_state = STREAM_IDLE;
 static volatile uint32_t g_frames;
 static uint64_t g_bytes;
+static uint64_t g_stats_us; // 06.16: wall time of the last stats line, for the real fps
 static int32_t g_lost;
 
 StreamState stream_state(void) { return g_state; }
@@ -158,8 +160,13 @@ static bool video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool fr
 		logf_("stream: first frame %zu bytes: %02x %02x %02x %02x %02x %02x", buf_size,
 			buf[0], buf[1], buf[2], buf[3], buf_size > 4 ? buf[4] : 0, buf_size > 5 ? buf[5] : 0);
 	bool ok = video_push(buf, buf_size);
+	if(n == 1)
+		g_stats_us = sceKernelGetProcessTime();
 	if(n % 300 == 0)
 	{
+		uint64_t t = sceKernelGetProcessTime();
+		double fps = t > g_stats_us ? 300e6 / (double)(t - g_stats_us) : 0;
+		g_stats_us = t;
 		double dec, up;
 		uint32_t nd, ns;
 		video_stats(&dec, &up, &nd, &ns);
@@ -167,8 +174,8 @@ static bool video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool fr
 		double dmax;
 		audio_stats(&aund, &adrop);
 		video_load_stats(&dmax, &over, &skipped);
-		logf_("stream: %u frames, %llu KB, %d lost%s; decode %.1f ms (max %.1f, %u over 33, %u without deblock) x%u, "
-			"upload+stretch %.1f ms x%u; audio underruns %u, dropped %u", n, (unsigned long long)(g_bytes / 1024), g_lost,
+		logf_("stream: %u frames (%.1f fps), %llu KB, %d lost%s; decode %.1f ms (max %.1f, %u over budget, %u without deblock) x%u, "
+			"upload+stretch %.1f ms x%u; audio underruns %u, dropped %u", n, fps, (unsigned long long)(g_bytes / 1024), g_lost,
 			frame_recovered ? " (last recovered)" : "", dec, dmax, over, skipped, nd, up, ns, aund, adrop);
 	}
 	return ok;
@@ -190,6 +197,46 @@ void stream_set_controller(ChiakiControllerState *state)
 	if(g_session_init && g_state == STREAM_CONNECTED)
 		chiaki_session_set_controller_state(&g_session, state);
 	chiaki_mutex_unlock(&g_session_mutex);
+}
+
+#define SETTINGS_FILE "/data/chiakips4/settings.txt"
+static StreamQuality g_quality = QUALITY_1080P60; // 06.17: 59.9 fps, 0 lost, 7-10 ms decode on the LAN
+
+StreamQuality stream_quality(void) { return g_quality; }
+
+const char *stream_quality_name(StreamQuality q)
+{
+	static const char *names[QUALITY_COUNT] = { "720p 30 fps", "720p 60 fps", "1080p 30 fps", "1080p 60 fps" };
+	return q < QUALITY_COUNT ? names[q] : "?";
+}
+
+void stream_load_settings(void)
+{
+	FILE *f = fopen(SETTINGS_FILE, "r");
+	if(!f)
+		return;
+	char line[128];
+	while(fgets(line, sizeof(line), f))
+		if(!strncmp(line, "video=", 6))
+		{
+			int q = atoi(line + 6);
+			if(q >= 0 && q < QUALITY_COUNT)
+				g_quality = (StreamQuality)q;
+		}
+	fclose(f);
+	logf_("settings: video %s", stream_quality_name(g_quality));
+}
+
+void stream_set_quality(StreamQuality q)
+{
+	g_quality = q;
+	FILE *f = fopen(SETTINGS_FILE, "w");
+	if(f)
+	{
+		fprintf(f, "video=%d\n", (int)q);
+		fclose(f);
+	}
+	logf_("settings: video %s", stream_quality_name(q));
 }
 
 // 06.11: the LAN (keys from hosts.txt) and PSN (holepunch) starts share everything past the connect info
@@ -234,11 +281,16 @@ static bool start(ChiakiLog *log, ChiakiConnectInfo *info_in, const char *label,
 		stream_stop();
 	ChiakiConnectInfo info = *info_in;
 	// The PS4 Slim decodes H.264 only; 720p30 to start with.
-	chiaki_connect_video_profile_preset(&info.video_profile, CHIAKI_VIDEO_RESOLUTION_PRESET_720p, CHIAKI_VIDEO_FPS_PRESET_30);
+	// 06.16: the menu's choice (06.15's honest timings: 720p decodes in ~6.5 ms, room for 1080p or 60 fps)
+	bool hd = g_quality == QUALITY_1080P30 || g_quality == QUALITY_1080P60;
+	bool fps60 = g_quality == QUALITY_720P60 || g_quality == QUALITY_1080P60;
+	chiaki_connect_video_profile_preset(&info.video_profile, hd ? CHIAKI_VIDEO_RESOLUTION_PRESET_1080p
+		: CHIAKI_VIDEO_RESOLUTION_PRESET_720p, fps60 ? CHIAKI_VIDEO_FPS_PRESET_60 : CHIAKI_VIDEO_FPS_PRESET_30);
+	video_set_fps(fps60 ? 60 : 30);
 	info.video_profile.codec = CHIAKI_CODEC_H264;
 	// 06.11: over the internet, less than the LAN's 10 Mbit/s (home uploads and hotspots)
 	if(info.holepunch_session)
-		info.video_profile.bitrate = 6000;
+		info.video_profile.bitrate = hd ? 10000 : 6000;
 	info.video_profile_auto_downgrade = true;
 	info.audio_video_disabled = CHIAKI_NONE_DISABLED;
 	info.packet_loss_max = 0.05;

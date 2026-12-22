@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 bool video_init(void);
+void video_set_fps(int fps); // 06.16: the decode budget (deblock skipping) per frame
 void video_fini(void);
 
 // chiaki's ChiakiVideoSampleCallback body: false asks the PS5 for a new keyframe.

@@ -30,9 +30,16 @@ static uint32_t g_dec_n, g_up_n;
 // 04.09: the Jaguar decodes a 720p 10 Mbit/s frame in 12-20 ms, but busy scenes reach 32-42 ms, past the
 // 33 ms of a 30 fps frame. The deblocking filter is ~25% of that, so while the running average nears the
 // budget it is skipped (AVDISCARD_ALL: blockier picture, same latency), and restored once it is calm again.
-#define DEC_BUDGET_MS   33.3
-#define SKIP_ON_MS      26.0 // average above this: skip deblocking
-#define SKIP_OFF_MS     15.0 // average (with deblocking skipped) below this: deblock again
+// 06.16: the budget follows the stream's fps (video_set_fps): 33.3 ms at 30, 16.7 at 60
+static double g_budget_ms = 33.3;
+#define DEC_BUDGET_MS   g_budget_ms
+#define SKIP_ON_MS      (g_budget_ms * 0.78) // average above this: skip deblocking
+#define SKIP_OFF_MS     (g_budget_ms * 0.45) // average (with deblocking skipped) below this: deblock again
+
+void video_set_fps(int fps)
+{
+	g_budget_ms = 1000.0 / (fps > 0 ? fps : 30);
+}
 #define DEC_AVG_WEIGHT  0.1  // running average over ~10 frames
 static double g_dec_avg, g_dec_max;
 static uint32_t g_over, g_skipped;
@@ -64,11 +71,16 @@ bool video_init(void)
 		video_fini();
 		return false;
 	}
-	// Remote Play: one frame in, one frame out. No frame threading (it buffers frames), one slice per frame.
+	// Remote Play: one frame in, one frame out. No frame threading (it buffers frames, +1 frame of delay each).
+	// 06.17: slice threads (no delay): 1080p took 23-27 ms a frame on one thread, deblocking dropped.
+	// They only help if the PS5 cuts frames into several slices; video_push logs how many.
 	g_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
 	g_ctx->flags2 |= AV_CODEC_FLAG2_FAST;
-	g_ctx->thread_count = 1;
+	g_ctx->thread_count = 4;
+	g_ctx->thread_type = FF_THREAD_SLICE;
 	int r = avcodec_open2(g_ctx, codec, NULL);
+	if(r >= 0)
+		logf_("video: threads %d, active type %d (2 = slice)", g_ctx->thread_count, g_ctx->active_thread_type);
 	if(r < 0)
 	{
 		logf_("video: avcodec_open2 failed: %d", r);
@@ -121,6 +133,31 @@ bool video_push(const uint8_t *buf, size_t size)
 {
 	if(!g_ctx)
 		return true;
+	// 06.17: slices per frame (NAL types 1 / 5) of the first keyframes, for the slice threads
+	static int keyframes_logged;
+	if(keyframes_logged < 3)
+	{
+		int slices = 0, idr = 0;
+		for(size_t i = 0; i + 4 < size; i++)
+			if(buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1)
+			{
+				int t = buf[i + 3] & 0x1f;
+				slices += t == 1 || t == 5;
+				idr |= t == 5;
+				i += 2;
+			}
+		if(idr)
+		{
+			logf_("video: keyframe %zu bytes, %d slice(s)", size, slices);
+			keyframes_logged++;
+		}
+		else if(keyframes_logged == 0 && slices)
+		{
+			static int p_logged;
+			if(p_logged++ < 2)
+				logf_("video: frame %zu bytes, %d slice(s)", size, slices);
+		}
+	}
 	double t0 = now_ms();
 	g_pkt->data = (uint8_t *)buf;
 	g_pkt->size = (int)size;

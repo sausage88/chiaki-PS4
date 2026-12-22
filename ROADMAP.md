@@ -125,6 +125,16 @@ One PKG per rung (bump `VERSION` in the Makefile). A rung is verified by the con
   always close it after a link. 06.10: `session-reason-code.patch` passes unknown codes to the app, which says
   "Close the Link Device screen on the PS5, then connect again"; the Linked notice reminds of it too.
 
+- **06.17 verified** (2026-11-08): **1080p60** (owner: "both 30 and 60 work very well"). ← → in the list picks
+  720p30 / 720p60 / 1080p30 / 1080p60 (`/data/chiakips4/settings.txt`, default 1080p60); LAN bitrates are chiaki's
+  presets (10 / 15 Mbit/s), over the internet 6 / 10. Log at 1080p60: `59.9 fps, 0 lost; decode 7-10 ms (max 13.8,
+  0 without deblock)`, upload+stretch 5.6 ms. What it took:
+  - **slice threads**: the PS5 cuts each frame into 53-67 slices, so FFmpeg's `FF_THREAD_SLICE` with 4 threads
+    decodes one frame in parallel, without the frame threading's extra frames of delay. On one thread 1080p30 took
+    23-27 ms a frame and the budget guard dropped deblocking on almost every frame: the "pixels" (06.16);
+    1080p60 lost frames (47-53 fps);
+  - the deblock guard's budget follows the fps (33.3 / 16.7 ms); the stats line shows the real fps.
+
 - **06.15 verified** (2026-11-08): **Remote Play over the internet** (PSN holepunch), tried at home first. In the list,
   □ on a PS5 the PSN account also knows connects through PSN; PS5s that do not answer on this network are listed
   as "Over the internet" (✕). Log: `remote: Connected through PSN` (control hole), `Punched hole for data
