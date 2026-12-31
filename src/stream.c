@@ -95,6 +95,21 @@ uint64_t stream_host_credential(const StreamHost *h)
 	return strtoull(s, NULL, 16);
 }
 
+static volatile bool g_cant_display;
+
+// chiaki-lib calls this without checking that it is set: left out, protected content killed the app
+static void cant_display_cb(void *user, bool cant_display)
+{
+	(void)user;
+	logf_("stream: the host %s", cant_display ? "shows content that cannot be streamed" : "can be streamed again");
+	g_cant_display = cant_display;
+}
+
+bool stream_cant_display(void)
+{
+	return g_cant_display;
+}
+
 static void event_cb(ChiakiEvent *event, void *user)
 {
 	(void)user;
@@ -196,6 +211,16 @@ void stream_set_controller(ChiakiControllerState *state)
 	chiaki_mutex_lock(&g_session_mutex);
 	if(g_session_init && g_state == STREAM_CONNECTED)
 		chiaki_session_set_controller_state(&g_session, state);
+	chiaki_mutex_unlock(&g_session_mutex);
+}
+
+void stream_go_home(void)
+{
+	if(!g_session_mutex_ok)
+		return;
+	chiaki_mutex_lock(&g_session_mutex);
+	if(g_session_init && g_state == STREAM_CONNECTED)
+		logf_("stream: go home: %s", chiaki_error_string(chiaki_session_go_home(&g_session)));
 	chiaki_mutex_unlock(&g_session_mutex);
 }
 
@@ -321,6 +346,9 @@ static bool start(ChiakiLog *log, ChiakiConnectInfo *info_in, const char *label,
 	g_session_init = true;
 	chiaki_session_set_event_cb(&g_session, event_cb, NULL);
 	chiaki_session_set_video_sample_cb(&g_session, video_cb, NULL);
+	g_cant_display = false;
+	ChiakiCtrlDisplaySink display_sink = { .user = NULL, .cantdisplay_cb = cant_display_cb };
+	chiaki_session_ctrl_set_display_sink(&g_session, &display_sink);
 	// 04.01: Opus → audio.c
 	chiaki_opus_decoder_init(&g_opus, log);
 	chiaki_opus_decoder_set_cb(&g_opus, audio_settings_cb, audio_frame_cb, NULL);

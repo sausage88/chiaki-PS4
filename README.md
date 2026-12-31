@@ -49,6 +49,7 @@ After that the PS5 stays linked. Data and logs live in `/data/chiakips4`.
 * **△** search again.
 * **○** back / cancel.
 * Leave a game with the **PS** button (the app closes) or when the host ends the session.
+* YouTube, films and other protected content cannot be streamed: the app pauses until it is closed. **Options** goes to the PS5 home screen.
 
 Internet play needs a PSN sign-in that includes a device id. An older sign-in gets **□ Set up internet play**.
 
