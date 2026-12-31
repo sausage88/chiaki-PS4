@@ -45,6 +45,9 @@ bool stream_start(ChiakiLog *log, const char *host_addr, const StreamHost *h);
 bool stream_start_psn(ChiakiLog *log, ChiakiHolepunchSession hp, const char *account_b64);
 void stream_stop(void); // stop + join + fini; safe when idle
 StreamState stream_state(void);
+// The host shows something Remote Play may not send (YouTube, films): no picture until it is closed
+bool stream_cant_display(void);
+void stream_go_home(void); // the host's home screen
 const char *stream_quit_reason(void); // 06.02: why the last session ended ("" if it did not)
 bool stream_is_ps5(void);
 // From input.c's thread; dropped unless the session is connected.

@@ -7,7 +7,7 @@ if(NOT DEFINED ENV{OO_PS4_TOOLCHAIN})
 endif()
 set(OO_PS4_TOOLCHAIN "$ENV{OO_PS4_TOOLCHAIN}")
 
-foreach(_p /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin)
+foreach(_p "$ENV{LLVM_BIN}" /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin)
 	if(NOT ORBIS_LLVM_BIN AND EXISTS "${_p}/clang")
 		set(ORBIS_LLVM_BIN "${_p}")
 	endif()

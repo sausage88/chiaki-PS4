@@ -313,6 +313,9 @@ int main(void)
 	{
 		uint64_t now = sceKernelGetProcessTime();
 		uint32_t pressed = input_take_pressed();
+		bool paused = app == APP_STREAM && stream_cant_display();
+		if(paused && (pressed & INPUT_OPTIONS))
+			stream_go_home();
 		if(app == APP_STREAM)
 			pressed = 0; // every button is the host's
 
@@ -680,14 +683,22 @@ int main(void)
 			else if(app == APP_REMOTE)
 				snprintf(model.lines[1], 160, "Over the internet, through PSN. This can take half a minute.");
 		}
+		else if(paused)
+		{
+			model.screen = MENU_PAUSED;
+			snprintf(model.title, sizeof(model.title), "Paused");
+			snprintf(model.lines[0], 160, "%s is showing content that can't be sent over Remote Play.", target.name);
+			snprintf(model.lines[1], 160, "Press OPTIONS to go to its home screen.");
+			snprintf(model.lines[2], 160, "The picture comes back by itself when the content is closed.");
+		}
 		int uw = 0, uh = 0;
 		bool dirty = false;
-		const uint32_t *ui = (menu_ok && app != APP_STREAM) ? menu_paint(&model, &uw, &uh, &dirty) : NULL;
-		display_frame(ui, uw, uh, dirty, app == APP_STREAM);
+		const uint32_t *ui = (menu_ok && (app != APP_STREAM || paused)) ? menu_paint(&model, &uw, &uh, &dirty) : NULL;
+		display_frame(ui, uw, uh, dirty, app == APP_STREAM && !paused);
 		if(frame < 2)
 			logf_("loop: frame %u, %d consoles", frame, count);
 		// while streaming, drawing is the pace; 16 ms in the menu
-		sceKernelUsleep(app == APP_STREAM ? 1000 : 16000);
+		sceKernelUsleep(app == APP_STREAM && !paused ? 1000 : 16000);
 	}
 	return 0;
 }

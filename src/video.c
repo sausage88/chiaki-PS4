@@ -6,7 +6,6 @@
 #include <time.h>
 
 #include <libavcodec/avcodec.h>
-#include <libavutil/imgutils.h>
 
 #include <chiaki/thread.h>
 
@@ -17,15 +16,17 @@ static AVCodecContext *g_ctx;
 static AVPacket *g_pkt;
 static AVFrame *g_frame;
 
-// One shared YUV420 frame: the decoder overwrites it, the main thread uploads whatever is newest.
+// The decoded frames waiting for the main thread, oldest first. Two: the network delivers some in pairs, and
+// with a single one the second overwrote the first. Full: the oldest goes, so the delay cannot grow.
+#define QUEUE 2
 static ChiakiMutex g_mutex;
 static bool g_mutex_ok;
-static uint8_t *g_yuv;
-static int g_w, g_h;
-static uint32_t g_seq, g_shown_seq;
+static AVFrame *g_queue[QUEUE];
+static int g_queued, g_w, g_h;
 
-static double g_dec_ms, g_up_ms;
-static uint32_t g_dec_n, g_up_n;
+static double g_dec_ms;
+static uint32_t g_dec_n;
+static VideoDrawStats g_draw;
 
 // 04.09: the Jaguar decodes a 720p 10 Mbit/s frame in 12-20 ms, but busy scenes reach 32-42 ms, past the
 // 33 ms of a 30 fps frame. The deblocking filter is ~25% of that, so while the running average nears the
@@ -99,7 +100,7 @@ void video_fini(void)
 	av_frame_free(&g_frame);
 }
 
-static void publish(const AVFrame *f)
+static void publish(AVFrame *f)
 {
 	if(f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P)
 	{
@@ -108,24 +109,24 @@ static void publish(const AVFrame *f)
 			logf_("video: unexpected pixel format %d", f->format);
 		return;
 	}
-	int w = f->width, h = f->height;
-	size_t ysz = (size_t)w * h, csz = (size_t)(w / 2) * (h / 2);
+	AVFrame *mine = av_frame_alloc();
+	if(!mine)
+		return;
+	av_frame_move_ref(mine, f); // no copy: the decoder takes another buffer
 	chiaki_mutex_lock(&g_mutex);
-	if(w != g_w || h != g_h)
+	if(mine->width != g_w || mine->height != g_h)
 	{
-		free(g_yuv);
-		g_yuv = malloc(ysz + 2 * csz);
-		g_w = g_yuv ? w : 0;
-		g_h = g_yuv ? h : 0;
-		logf_("video: frames are %dx%d", w, h);
+		g_w = mine->width;
+		g_h = mine->height;
+		logf_("video: frames are %dx%d, matrix %d, range %d", g_w, g_h, mine->colorspace, mine->color_range); // 1 = BT.709, 1 = limited
 	}
-	if(g_yuv)
+	if(g_queued == QUEUE)
 	{
-		av_image_copy_plane(g_yuv, w, f->data[0], f->linesize[0], w, h);
-		av_image_copy_plane(g_yuv + ysz, w / 2, f->data[1], f->linesize[1], w / 2, h / 2);
-		av_image_copy_plane(g_yuv + ysz + csz, w / 2, f->data[2], f->linesize[2], w / 2, h / 2);
-		g_seq++;
+		av_frame_free(&g_queue[0]);
+		memmove(g_queue, g_queue + 1, (QUEUE - 1) * sizeof(g_queue[0]));
+		g_queued--;
 	}
+	g_queue[g_queued++] = mine;
 	chiaki_mutex_unlock(&g_mutex);
 }
 
@@ -206,43 +207,44 @@ bool video_push(const uint8_t *buf, size_t size)
 	return ok;
 }
 
-bool video_frame_lock(const uint8_t **yuv, int *w, int *h, bool *fresh)
+AVFrame *video_take(void)
 {
 	if(!g_mutex_ok)
-		return false;
+		return NULL;
+	AVFrame *f = NULL;
 	chiaki_mutex_lock(&g_mutex);
-	if(!g_yuv)
+	if(g_queued)
 	{
-		chiaki_mutex_unlock(&g_mutex);
-		return false;
+		f = g_queue[0];
+		memmove(g_queue, g_queue + 1, (QUEUE - 1) * sizeof(g_queue[0]));
+		g_queued--;
 	}
-	*yuv = g_yuv;
-	*w = g_w;
-	*h = g_h;
-	*fresh = g_seq != g_shown_seq;
-	g_shown_seq = g_seq;
-	return true;
-}
-
-void video_frame_unlock(void)
-{
 	chiaki_mutex_unlock(&g_mutex);
+	return f;
 }
 
-void video_note_upload(double ms)
+void video_note_draw(double convert_ms, double texture_ms, double swap_ms)
 {
-	g_up_ms += ms;
-	g_up_n++;
+	g_draw.convert_ms += convert_ms;
+	g_draw.texture_ms += texture_ms;
+	g_draw.swap_ms += swap_ms;
+	g_draw.shown++;
 }
 
-void video_stats(double *decode_ms, double *upload_ms, uint32_t *decoded, uint32_t *shown)
+void video_stats(double *decode_ms, uint32_t *decoded, VideoDrawStats *draw)
 {
 	*decode_ms = g_dec_n ? g_dec_ms / g_dec_n : 0;
-	*upload_ms = g_up_n ? g_up_ms / g_up_n : 0;
 	*decoded = g_dec_n;
-	*shown = g_up_n;
-	g_dec_ms = g_up_ms = 0;
-	g_dec_n = g_up_n = 0;
+	*draw = g_draw;
+	if(draw->shown)
+	{
+		draw->convert_ms /= draw->shown;
+		draw->texture_ms /= draw->shown;
+		draw->swap_ms /= draw->shown;
+	}
+	memset(&g_draw, 0, sizeof(g_draw));
+	g_dec_ms = 0;
+	g_dec_n = 0;
 }
 
 void video_load_stats(double *max_ms, uint32_t *over_budget, uint32_t *deblock_skipped)

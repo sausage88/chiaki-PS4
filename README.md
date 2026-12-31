@@ -49,6 +49,7 @@ After that the PS5 stays linked. Data and logs live in `/data/chiakips4`.
 * **△** search again.
 * **○** back / cancel.
 * Leave a game with the **PS** button (the app closes) or when the host ends the session.
+* YouTube, films and other protected content cannot be streamed: the app pauses until it is closed. **Options** goes to the PS5 home screen.
 
 Internet play needs a PSN sign-in that includes a device id. An older sign-in gets **□ Set up internet play**.
 
@@ -69,6 +70,8 @@ make -j$(sysctl -n hw.ncpu)    # → ChiakiPS4.pkg
 ```
 
 `third_party/chiaki-ng` stays a clean submodule. Orbis fixes live in `patches/` or in `src/` overrides of the same path.
+
+On Linux pass the LLVM folder, `make LLVM_BIN=/usr/lib/llvm-18/bin`, with clang, lld and llvm-ar in it. PkgTool needs OpenSSL 1.1.
 
 Console upload (optional): `PS4_HOST` / `PS4_FTP_PORT` in `local.env` (gitignored), then `make upload` and `make fetch-log`.
 

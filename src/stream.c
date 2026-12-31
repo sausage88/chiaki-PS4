@@ -95,6 +95,21 @@ uint64_t stream_host_credential(const StreamHost *h)
 	return strtoull(s, NULL, 16);
 }
 
+static volatile bool g_cant_display;
+
+// chiaki-lib calls this without checking that it is set: left out, protected content killed the app
+static void cant_display_cb(void *user, bool cant_display)
+{
+	(void)user;
+	logf_("stream: the host %s", cant_display ? "shows content that cannot be streamed" : "can be streamed again");
+	g_cant_display = cant_display;
+}
+
+bool stream_cant_display(void)
+{
+	return g_cant_display;
+}
+
 static void event_cb(ChiakiEvent *event, void *user)
 {
 	(void)user;
@@ -167,16 +182,17 @@ static bool video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool fr
 		uint64_t t = sceKernelGetProcessTime();
 		double fps = t > g_stats_us ? 300e6 / (double)(t - g_stats_us) : 0;
 		g_stats_us = t;
-		double dec, up;
-		uint32_t nd, ns;
-		video_stats(&dec, &up, &nd, &ns);
+		double dec;
+		uint32_t nd;
+		VideoDrawStats draw;
+		video_stats(&dec, &nd, &draw);
 		uint32_t aund, adrop, over, skipped;
 		double dmax;
 		audio_stats(&aund, &adrop);
 		video_load_stats(&dmax, &over, &skipped);
 		logf_("stream: %u frames (%.1f fps), %llu KB, %d lost%s; decode %.1f ms (max %.1f, %u over budget, %u without deblock) x%u, "
-			"upload+stretch %.1f ms x%u; audio underruns %u, dropped %u", n, fps, (unsigned long long)(g_bytes / 1024), g_lost,
-			frame_recovered ? " (last recovered)" : "", dec, dmax, over, skipped, nd, up, ns, aund, adrop);
+			"convert %.1f + texture %.1f + swap %.1f ms x%u; audio underruns %u, dropped %u", n, fps, (unsigned long long)(g_bytes / 1024), g_lost,
+			frame_recovered ? " (last recovered)" : "", dec, dmax, over, skipped, nd, draw.convert_ms, draw.texture_ms, draw.swap_ms, draw.shown, aund, adrop);
 	}
 	return ok;
 }
@@ -196,6 +212,16 @@ void stream_set_controller(ChiakiControllerState *state)
 	chiaki_mutex_lock(&g_session_mutex);
 	if(g_session_init && g_state == STREAM_CONNECTED)
 		chiaki_session_set_controller_state(&g_session, state);
+	chiaki_mutex_unlock(&g_session_mutex);
+}
+
+void stream_go_home(void)
+{
+	if(!g_session_mutex_ok)
+		return;
+	chiaki_mutex_lock(&g_session_mutex);
+	if(g_session_init && g_state == STREAM_CONNECTED)
+		logf_("stream: go home: %s", chiaki_error_string(chiaki_session_go_home(&g_session)));
 	chiaki_mutex_unlock(&g_session_mutex);
 }
 
@@ -291,6 +317,9 @@ static bool start(ChiakiLog *log, ChiakiConnectInfo *info_in, const char *label,
 	// 06.11: over the internet, less than the LAN's 10 Mbit/s (home uploads and hotspots)
 	if(info.holepunch_session)
 		info.video_profile.bitrate = hd ? 10000 : 6000;
+	// 1080p30 decodes in 6-12 ms of its 33: room for more than the preset's 15 Mbit/s. At 60 fps there is not.
+	else if(g_quality == QUALITY_1080P30)
+		info.video_profile.bitrate = 25000;
 	info.video_profile_auto_downgrade = true;
 	info.audio_video_disabled = CHIAKI_NONE_DISABLED;
 	info.packet_loss_max = 0.05;
@@ -321,6 +350,9 @@ static bool start(ChiakiLog *log, ChiakiConnectInfo *info_in, const char *label,
 	g_session_init = true;
 	chiaki_session_set_event_cb(&g_session, event_cb, NULL);
 	chiaki_session_set_video_sample_cb(&g_session, video_cb, NULL);
+	g_cant_display = false;
+	ChiakiCtrlDisplaySink display_sink = { .user = NULL, .cantdisplay_cb = cant_display_cb };
+	chiaki_session_ctrl_set_display_sink(&g_session, &display_sink);
 	// 04.01: Opus → audio.c
 	chiaki_opus_decoder_init(&g_opus, log);
 	chiaki_opus_decoder_set_cb(&g_opus, audio_settings_cb, audio_frame_cb, NULL);

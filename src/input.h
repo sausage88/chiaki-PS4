@@ -14,6 +14,7 @@
 #define INPUT_CIRCLE   0x2000
 #define INPUT_TRIANGLE 0x1000
 #define INPUT_SQUARE   0x8000
+#define INPUT_OPTIONS  0x0008 // the host's home screen, while it shows protected content
 #define INPUT_UP       0x0010
 #define INPUT_DOWN     0x0040
 #define INPUT_LEFT     0x0080 // 06.16: the video quality in the list

@@ -25,6 +25,7 @@ ifeq ($(HOST),darwin)
 else
   CDIR  := linux
   FSELF := create-fself
+  LLD_BIN ?= $(LLVM_BIN)
 endif
 ifneq ($(LLVM_BIN),)
   CC := $(LLVM_BIN)/clang
@@ -72,7 +73,7 @@ $(INTDIR)/%.o: src/%.cpp src/menu.h $(wildcard src/ui/*.h) Makefile $(FFMPEG_LIB
 $(INTDIR)/qrcodegen.o: third_party/qrcodegen/qrcodegen.c | $(INTDIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(OBJS): $(GEN)/chiaki/config.h $(GEN)/takion.pb.h $(FFMPEG_LIBS)
+$(OBJS): $(GEN)/chiaki/config.h $(GEN)/takion.pb.h $(FFMPEG_LIBS) | $(DEPS)/.stamp
 
 eboot.bin: $(OBJS) $(CHIAKI_LIBS) $(FFMPEG_LIBS) Makefile
 	$(LD) $(OBJS) $(CHIAKI_LIBS) $(FFMPEG_LIBS) -o $(INTDIR)/eboot.elf $(LDFLAGS)
@@ -85,7 +86,11 @@ cacert.pem: assets/cacert.pem
 %.ttf: assets/fonts/%.ttf
 	cp -f $< $@
 
-sce_sys/about/right.sprx sce_module/%.prx:
+sce_sys/about/right.sprx:
+	mkdir -p $(dir $@)
+	cp -f $(TOOLCHAIN)/samples/hello_world/$@ $@
+
+sce_module/%.prx:
 	mkdir -p $(dir $@)
 	cp -f $(TOOLCHAIN)/samples/hello_world/$@ $@
 
