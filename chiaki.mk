@@ -61,7 +61,7 @@ CHIAKI_LIBS := build/libchiaki.a $(DEPS)/lib/libcurl.a $(DEPS)/lib/libjson-c.a $
 
 # 06.03: one stamp for every lib build_deps.sh makes: as separate targets of one recipe, -j ran the script
 # several times at once (and they broke each other's cmake trees)
-DEPS_LIBS := $(DEPS)/lib/libmbedcrypto.a $(DEPS)/lib/libopus.a $(DEPS)/lib/libcurl.a $(DEPS)/lib/libjson-c.a $(DEPS)/lib/libminiupnpc.a
+DEPS_LIBS := $(DEPS)/lib/libmbedtls.a $(DEPS)/lib/libmbedx509.a $(DEPS)/lib/libmbedcrypto.a $(DEPS)/lib/libopus.a $(DEPS)/lib/libcurl.a $(DEPS)/lib/libjson-c.a $(DEPS)/lib/libminiupnpc.a
 $(DEPS_LIBS): $(DEPS)/.stamp
 $(DEPS)/.stamp: scripts/build_deps.sh cmake/orbis.cmake cmake/mbedtls_orbis_config.h src/chiaki/orbis_compat.h
 	scripts/build_deps.sh

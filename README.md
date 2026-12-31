@@ -71,6 +71,8 @@ make -j$(sysctl -n hw.ncpu)    # → ChiakiPS4.pkg
 
 `third_party/chiaki-ng` stays a clean submodule. Orbis fixes live in `patches/` or in `src/` overrides of the same path.
 
+On Linux pass the LLVM folder, `make LLVM_BIN=/usr/lib/llvm-18/bin`, with clang, lld and llvm-ar in it. PkgTool needs OpenSSL 1.1.
+
 Console upload (optional): `PS4_HOST` / `PS4_FTP_PORT` in `local.env` (gitignored), then `make upload` and `make fetch-log`.
 
 Status and internals: [ROADMAP.md](ROADMAP.md).
