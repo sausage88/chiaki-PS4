@@ -316,6 +316,9 @@ static bool start(ChiakiLog *log, ChiakiConnectInfo *info_in, const char *label,
 	// 06.11: over the internet, less than the LAN's 10 Mbit/s (home uploads and hotspots)
 	if(info.holepunch_session)
 		info.video_profile.bitrate = hd ? 10000 : 6000;
+	// 1080p30 decodes in 6-12 ms of its 33: room for more than the preset's 15 Mbit/s. At 60 fps there is not.
+	else if(g_quality == QUALITY_1080P30)
+		info.video_profile.bitrate = 25000;
 	info.video_profile_auto_downgrade = true;
 	info.audio_video_disabled = CHIAKI_NONE_DISABLED;
 	info.packet_loss_max = 0.05;
