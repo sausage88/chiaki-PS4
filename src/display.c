@@ -10,8 +10,9 @@
 #include <orbis/Sysmodule.h>
 #include <orbis/Pigletv2VSH.h>
 
-#include <libswscale/swscale.h>
+#include <libavutil/imgutils.h>
 
+#include "convert.h"
 #include "video.h"
 
 
@@ -19,6 +20,7 @@ void logf_(const char *fmt, ...);
 
 #define SCREEN_W 1920
 #define SCREEN_H 1080
+#define MIN_GAP_MS 12 // between two new frames; under the 16.7 of 60 fps, so that a late one is caught up
 
 static double now_ms(void)
 {
@@ -53,7 +55,6 @@ static GLint g_yuv_a_pos;
 static GLuint g_rgb_prog, g_tex_rgba, g_tex_ui;
 static int g_ui_w, g_ui_h;
 static GLint g_rgb_u_model, g_rgb_u_proj, g_rgb_u_texmat, g_rgb_u_samp, g_rgb_u_opacity, g_rgb_a_vertex;
-static struct SwsContext *g_sws;
 static uint8_t *g_rgba;
 static int g_tex_w, g_tex_h;
 
@@ -282,44 +283,40 @@ static void pgl_rect(int x, int y, int w, int h, float r, float g, float b)
 	glDisable(GL_SCISSOR_TEST);
 }
 
-static void pgl_upload(const uint8_t *yuv, int w, int h)
+// The frame into its texture(s). convert_ms: the part spent in convert.c.
+static bool pgl_upload(const AVFrame *f, double *convert_ms)
 {
-	size_t ysz = (size_t)w * h, csz = (size_t)(w / 2) * (h / 2);
+	int w = f->width, h = f->height;
 	bool resize = w != g_tex_w || h != g_tex_h;
+	*convert_ms = 0;
+	if(resize)
+	{
+		free(g_rgba);
+		g_rgba = malloc((size_t)w * h * 4);
+	}
+	if(!g_rgba)
+		return false;
 	if(g_yuv_prog)
 	{
-		const uint8_t *planes[3] = { yuv, yuv + ysz, yuv + ysz + csz };
 		GLuint texs[3] = { g_tex_y, g_tex_u, g_tex_v };
 		for(int i = 0; i < 3; i++)
 		{
 			int pw = i ? w / 2 : w, ph = i ? h / 2 : h;
+			// GLES2 has no row length, and the decoder's lines are longer than the picture's
+			av_image_copy_plane(g_rgba, pw, f->data[i], f->linesize[i], pw, ph);
 			glBindTexture(GL_TEXTURE_2D, texs[i]);
 			if(resize)
-				glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, pw, ph, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, planes[i]);
+				glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, pw, ph, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, g_rgba);
 			else
-				glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pw, ph, GL_LUMINANCE, GL_UNSIGNED_BYTE, planes[i]);
+				glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pw, ph, GL_LUMINANCE, GL_UNSIGNED_BYTE, g_rgba);
 		}
 	}
 	else
 	{
-		if(resize)
-		{
-			sws_freeContext(g_sws);
-			g_sws = sws_getContext(w, h, AV_PIX_FMT_YUV420P, w, h, AV_PIX_FMT_RGBA, SWS_POINT, NULL, NULL, NULL);
-			// HD is BT.709; swscale assumes BT.601 and the colours come out wrong
-			if(g_sws)
-				sws_setColorspaceDetails(g_sws, sws_getCoefficients(SWS_CS_ITU709), 0,
-					sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
-			free(g_rgba);
-			g_rgba = malloc((size_t)w * h * 4);
-		}
-		if(!g_sws || !g_rgba)
-			return;
-		const uint8_t *src[3] = { yuv, yuv + ysz, yuv + ysz + csz };
-		int src_stride[3] = { w, w / 2, w / 2 };
-		uint8_t *dst[1] = { g_rgba };
-		int dst_stride[1] = { w * 4 };
-		sws_scale(g_sws, src, src_stride, 0, h, dst, dst_stride);
+		double t0 = now_ms();
+		if(!convert_yuv420((const uint8_t *const *)f->data, f->linesize, w, h, g_rgba))
+			return false;
+		*convert_ms = now_ms() - t0;
 		glBindTexture(GL_TEXTURE_2D, g_tex_rgba);
 		if(resize)
 			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_rgba);
@@ -328,6 +325,7 @@ static void pgl_upload(const uint8_t *yuv, int w, int h)
 	}
 	g_tex_w = w;
 	g_tex_h = h;
+	return true;
 }
 
 static void pgl_draw_rgba(GLuint tex);
@@ -395,17 +393,27 @@ bool display_frame(const uint32_t *ui, int ui_w, int ui_h, bool ui_dirty, bool s
 {
 	if(!g_pgl)
 		return false;
-	const uint8_t *yuv;
-	int w, h;
+	static double last_new, last_swap;
+	static bool on_screen; // the last swap showed the video
 	bool fresh = false, video = false;
-	double t0 = now_ms();
-	if(show_video && video_frame_lock(&yuv, &w, &h, &fresh))
+	double t0 = now_ms(), convert = 0, texture = 0;
+	if(show_video)
 	{
-		if(fresh || w != g_tex_w || h != g_tex_h)
-			pgl_upload(yuv, w, h);
-		video = true;
-		video_frame_unlock();
+		// Two frames that arrive together are shown one after the other, not one on top of the other
+		AVFrame *f = t0 - last_new >= MIN_GAP_MS ? video_take() : NULL;
+		if(f)
+		{
+			last_new = t0;
+			fresh = pgl_upload(f, &convert);
+			av_frame_free(&f);
+			texture = now_ms() - t0 - convert;
+		}
+		video = g_tex_w > 0;
+		// Nothing new: leave the screen alone, the next frame should not wait for a needless swap
+		if(video && !fresh && on_screen && t0 - last_swap < 100)
+			return true;
 	}
+	on_screen = video;
 	glViewport(0, 0, SCREEN_W, SCREEN_H);
 	if(video)
 		pgl_draw_video();
@@ -425,13 +433,15 @@ bool display_frame(const uint32_t *ui, int ui_w, int ui_h, bool ui_dirty, bool s
 	}
 	else
 		pgl_rect(0, 0, SCREEN_W, SCREEN_H, 0.06f, 0.07f, 0.1f);
-	if(video && fresh)
-		video_note_upload(now_ms() - t0);
+	double t1 = now_ms();
 	if(!eglSwapBuffers(g_dpy, g_surf))
 	{
 		static int warned;
 		if(!warned++)
 			logf_("display: eglSwapBuffers error %#x", eglGetError());
 	}
+	last_swap = now_ms();
+	if(fresh)
+		video_note_draw(convert, texture, last_swap - t1);
 	return video;
 }

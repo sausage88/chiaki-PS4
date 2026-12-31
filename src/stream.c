@@ -182,16 +182,17 @@ static bool video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool fr
 		uint64_t t = sceKernelGetProcessTime();
 		double fps = t > g_stats_us ? 300e6 / (double)(t - g_stats_us) : 0;
 		g_stats_us = t;
-		double dec, up;
-		uint32_t nd, ns;
-		video_stats(&dec, &up, &nd, &ns);
+		double dec;
+		uint32_t nd;
+		VideoDrawStats draw;
+		video_stats(&dec, &nd, &draw);
 		uint32_t aund, adrop, over, skipped;
 		double dmax;
 		audio_stats(&aund, &adrop);
 		video_load_stats(&dmax, &over, &skipped);
 		logf_("stream: %u frames (%.1f fps), %llu KB, %d lost%s; decode %.1f ms (max %.1f, %u over budget, %u without deblock) x%u, "
-			"upload+stretch %.1f ms x%u; audio underruns %u, dropped %u", n, fps, (unsigned long long)(g_bytes / 1024), g_lost,
-			frame_recovered ? " (last recovered)" : "", dec, dmax, over, skipped, nd, up, ns, aund, adrop);
+			"convert %.1f + texture %.1f + swap %.1f ms x%u; audio underruns %u, dropped %u", n, fps, (unsigned long long)(g_bytes / 1024), g_lost,
+			frame_recovered ? " (last recovered)" : "", dec, dmax, over, skipped, nd, draw.convert_ms, draw.texture_ms, draw.swap_ms, draw.shown, aund, adrop);
 	}
 	return ok;
 }
