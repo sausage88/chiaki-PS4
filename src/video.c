@@ -117,7 +117,7 @@ static void publish(const AVFrame *f)
 		g_yuv = malloc(ysz + 2 * csz);
 		g_w = g_yuv ? w : 0;
 		g_h = g_yuv ? h : 0;
-		logf_("video: frames are %dx%d", w, h);
+		logf_("video: frames are %dx%d, matrix %d, range %d", w, h, f->colorspace, f->color_range); // 1 = BT.709, 1 = limited
 	}
 	if(g_yuv)
 	{

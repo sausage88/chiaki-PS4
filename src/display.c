@@ -306,6 +306,10 @@ static void pgl_upload(const uint8_t *yuv, int w, int h)
 		{
 			sws_freeContext(g_sws);
 			g_sws = sws_getContext(w, h, AV_PIX_FMT_YUV420P, w, h, AV_PIX_FMT_RGBA, SWS_POINT, NULL, NULL, NULL);
+			// HD is BT.709; swscale assumes BT.601 and the colours come out wrong
+			if(g_sws)
+				sws_setColorspaceDetails(g_sws, sws_getCoefficients(SWS_CS_ITU709), 0,
+					sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
 			free(g_rgba);
 			g_rgba = malloc((size_t)w * h * 4);
 		}

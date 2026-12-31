@@ -18,6 +18,7 @@ typedef enum
 	MENU_LIST, // the consoles on the network
 	MENU_LINK, // link one: the steps and the phone page's QR code
 	MENU_BUSY, // waking / connecting
+	MENU_PAUSED, // the host shows content that cannot be streamed
 } MenuScreen;
 
 typedef struct

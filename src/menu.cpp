@@ -85,7 +85,7 @@ static void paint_text(const MenuModel *m, bool link)
 	v.url = link ? m->url : NULL;
 	v.qrCaption = link ? m->url : NULL;
 	v.backdrop = &g_backdrop;
-	v.foot.back = link ? "{circle} Back" : "{circle} Cancel";
+	v.foot.back = m->screen == MENU_PAUSED ? "{options} PS5 home screen" : link ? "{circle} Back" : "{circle} Cancel";
 	Ui_PaintHelp(&g_canvas, &v);
 }
 
