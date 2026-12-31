@@ -184,6 +184,8 @@ int regist_list(RegHost *out, int max)
 			snprintf(out[cur].name, sizeof(out[cur].name), "%s", line + 10);
 		else if(cur >= 0 && !strncmp(line, "target=", 7))
 			out[cur].target = atoi(line + 7);
+		else if(cur >= 0 && !strncmp(line, "server_mac=", 11) && strcmp(line + 11, "000000000000"))
+			snprintf(out[cur].mac, sizeof(out[cur].mac), "%.12s", line + 11);
 	}
 	fclose(f);
 	return n;

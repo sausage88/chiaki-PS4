@@ -44,13 +44,13 @@ After that the PS5 stays linked. Data and logs live in `/data/chiakips4`.
 ### Play
 
 * **✕** connect on the LAN, or over the internet if the PS5 is not on this network.
-* **□** on a LAN PS5: play it over the internet through PSN.
+* **R1** on a LAN PS5: play it over the internet through PSN.
 * **← →** picture quality: 720p30 / 720p60 / 1080p30 / 1080p60.
-* **△** search again.
+* **□** add a console by its IP address, also on another network (a VPN, another subnet). □ there goes through the saved addresses, △ removes the one shown.
 * **○** back / cancel.
 * Leave a game with the **PS** button (the app closes) or when the host ends the session.
 
-Internet play needs a PSN sign-in that includes a device id. An older sign-in gets **□ Set up internet play**.
+Internet play needs a PSN sign-in that includes a device id. An older sign-in gets **R1 Set up internet play**.
 
 ---
 

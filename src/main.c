@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <signal.h>
@@ -37,6 +38,7 @@
 #include "web.h"
 #include "menu.h"
 #include "remote.h"
+#include "manual.h"
 #include "psn.h"
 
 #define LOG_DIR  "/data/chiakips4"
@@ -76,6 +78,7 @@ typedef struct
 	char name[64];
 	char type[16];
 	char state[16];
+	char mac[13]; // its host-id
 	ChiakiTarget target;
 	uint64_t seen_us; // 06.02: last answer (sceKernelGetProcessTime)
 } Host;
@@ -110,31 +113,65 @@ static void discovery_cb(ChiakiDiscoveryHost *dh, void *user)
 		snprintf(h->name, sizeof(h->name), "%s", dh->host_name ? dh->host_name : "?");
 		snprintf(h->type, sizeof(h->type), "%s", dh->host_type ? dh->host_type : "?");
 		snprintf(h->state, sizeof(h->state), "%s", state);
+		snprintf(h->mac, sizeof(h->mac), "%s", dh->host_id ? dh->host_id : "");
 		h->target = chiaki_discovery_host_system_version_target(dh);
 		h->seen_us = sceKernelGetProcessTime();
 	}
 	chiaki_mutex_unlock(&g_hosts_mutex);
 }
 
+static void send_srch_to(ChiakiDiscovery *disc, struct in_addr addr, bool ps5)
+{
+	ChiakiDiscoveryPacket pkt = { 0 };
+	pkt.cmd = CHIAKI_DISCOVERY_CMD_SRCH;
+	pkt.protocol_version = ps5 ? CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5 : CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS4;
+	struct sockaddr_in dst = { 0 };
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(ps5 ? CHIAKI_DISCOVERY_PORT_PS5 : CHIAKI_DISCOVERY_PORT_PS4);
+	dst.sin_addr = addr;
+	ChiakiErrorCode err = chiaki_discovery_send(disc, &pkt, (struct sockaddr *)&dst, sizeof(dst));
+	if(err != CHIAKI_ERR_SUCCESS)
+		logf_("discovery: send %s :%u failed: %s", inet_ntoa(addr), ntohs(dst.sin_port), chiaki_error_string(err));
+}
+
 static void send_srch(ChiakiDiscovery *disc)
 {
-	const struct { uint16_t port; const char *ver; } targets[] = {
-		{ CHIAKI_DISCOVERY_PORT_PS5, CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5 },
-		{ CHIAKI_DISCOVERY_PORT_PS4, CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS4 },
-	};
-	for(size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
+	struct in_addr addr = { .s_addr = htonl(INADDR_BROADCAST) };
+	send_srch_to(disc, addr, true);
+	send_srch_to(disc, addr, false);
+	// The linked consoles are asked by address too: a broadcast does not reach another subnet
+	RegHost linked[MENU_MAX_CONSOLES];
+	int n = regist_list(linked, MENU_MAX_CONSOLES);
+	for(int i = 0; i < n; i++)
+		if(inet_pton(AF_INET, linked[i].addr, &addr) == 1)
+			send_srch_to(disc, addr, linked[i].target >= CHIAKI_TARGET_PS5_UNKNOWN);
+	// And those added by hand, whichever they are
+	char manual[MANUAL_MAX][ADDR_LEN];
+	n = manual_list(manual);
+	for(int i = 0; i < n; i++)
+		if(inet_pton(AF_INET, manual[i], &addr) == 1)
+		{
+			send_srch_to(disc, addr, true);
+			send_srch_to(disc, addr, false);
+		}
+}
+
+// The address in hosts.txt with the keys of this console, NULL if it is not linked. The MAC decides:
+// the same console may answer at another address, and another console at this one.
+static const char *linked_key(const RegHost *linked, int n, const Host *h)
+{
+	const char *key = NULL;
+	for(int i = 0; i < n; i++)
 	{
-		ChiakiDiscoveryPacket pkt = { 0 };
-		pkt.cmd = CHIAKI_DISCOVERY_CMD_SRCH;
-		pkt.protocol_version = (char *)targets[i].ver;
-		struct sockaddr_in dst = { 0 };
-		dst.sin_family = AF_INET;
-		dst.sin_port = htons(targets[i].port);
-		dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-		ChiakiErrorCode err = chiaki_discovery_send(disc, &pkt, (struct sockaddr *)&dst, sizeof(dst));
-		if(err != CHIAKI_ERR_SUCCESS)
-			logf_("discovery: send :%u failed: %s", targets[i].port, chiaki_error_string(err));
+		bool same_addr = !strcmp(linked[i].addr, h->addr);
+		bool known = linked[i].mac[0] && h->mac[0];
+		bool same_mac = known && !strcasecmp(linked[i].mac, h->mac);
+		if(same_addr && (same_mac || !known))
+			return linked[i].addr;
+		if(same_mac)
+			key = linked[i].addr;
 	}
+	return key;
 }
 
 // The ECDH key pair the session handshake uses; exercises mbedtls ctr_drbg + our entropy source.
@@ -300,7 +337,7 @@ int main(void)
 		logf_("discovery: start failed: %s", chiaki_error_string(err));
 
 	// 06.02: no connecting on our own any more: the menu lists the consoles and the user picks one.
-	enum { APP_MENU, APP_LINK, APP_SIGNIN, APP_WAKE, APP_REMOTE, APP_CONNECT, APP_STREAM } app = APP_MENU;
+	enum { APP_MENU, APP_LINK, APP_SIGNIN, APP_WAKE, APP_REMOTE, APP_CONNECT, APP_STREAM, APP_ADD } app = APP_MENU;
 	bool psn_ready = psn_remote_ready(); // 06.13: a sign-in with a device id: play over the internet
 	int sel = 0;
 	Host target;               // the console being linked / woken / connected
@@ -308,6 +345,8 @@ int main(void)
 	StreamHost shost;
 	uint64_t deadline = 0, last_srch = 0, linked_at = 0;
 	char notice_head[64] = "", notice_line[128] = "";
+	char edit[ADDR_LEN] = ""; // the address being typed
+	int edit_pos = 0, saved_next = 0;
 	MenuModel model;
 	for(uint32_t frame = 0;; frame++)
 	{
@@ -349,11 +388,10 @@ int main(void)
 			memcpy(linked_cache, linked, sizeof(linked));
 			nlinked_cache = nlinked;
 		}
-		bool is_linked[MAX_HOSTS] = { false };
+		const char *key[MAX_HOSTS]; // the address its keys are saved under, NULL: not linked
 		for(int i = 0; i < count; i++)
-			for(int k = 0; k < nlinked_cache; k++)
-				is_linked[i] |= !strcmp(linked_cache[k].addr, hosts[i].addr);
-		// 06.11: PSN's PS5s: one on this network too gets □ (over the internet); the others are listed after
+			key[i] = linked_key(linked_cache, nlinked_cache, &hosts[i]);
+		// 06.11: PSN's PS5s: one on this network too gets R1 (over the internet); the others are listed after
 		// the LAN ones (✕ connects over the internet). Matched by name (the discovery name is the PSN one).
 		RemoteDevice rdev[REMOTE_MAX_DEVICES];
 		int nrdev = remote_devices(rdev, REMOTE_MAX_DEVICES);
@@ -406,14 +444,22 @@ int main(void)
 					last_srch = now;
 					remote_refresh();
 				}
-				// 06.13: without a sign-in that has a device id, □ / ✕ over the internet signs in first
+				// 06.13: without a sign-in that has a device id, R1 / ✕ over the internet signs in first
 				if((pressed & INPUT_CROSS) && sel >= count && sel < total)
 					go_remote = &ronly[sel - count];
-				else if((pressed & INPUT_SQUARE) && sel < count && (lan_psn[sel] >= 0 || !psn_ready))
+				else if((pressed & INPUT_R1) && sel < count && (lan_psn[sel] >= 0 || !psn_ready))
 					go_remote = lan_psn[sel] >= 0 ? &rdev[lan_psn[sel]] : NULL, go_signin = !psn_ready;
 				if(go_remote && !psn_ready)
 					go_remote = NULL, go_signin = true;
-				if(go_signin)
+				if(pressed & INPUT_SQUARE)
+				{
+					// most of the address is usually the same as ours
+					addr_to_edit(g_own_ip, edit);
+					edit_pos = saved_next = 0;
+					notice_head[0] = notice_line[0] = '\0';
+					app = APP_ADD;
+				}
+				else if(go_signin)
 				{
 					notice_head[0] = notice_line[0] = '\0';
 					web_start(true);
@@ -435,14 +481,14 @@ int main(void)
 				{
 					target = hosts[sel];
 					notice_head[0] = notice_line[0] = '\0';
-					if(!is_linked[sel])
+					if(!key[sel])
 					{
 						regist_reset();
 						web_start(false); // 06.07: the phone page, only while linking
 						linked_at = 0;
 						app = APP_LINK;
 					}
-					else if(!stream_host_load(target.addr, &shost))
+					else if(!stream_host_load(key[sel], &shost))
 						snprintf(notice_head, sizeof(notice_head), "No keys for %s", target.name);
 					else if(strcmp(target.state, "ready"))
 					{
@@ -459,6 +505,53 @@ int main(void)
 					}
 				}
 				break;
+			case APP_ADD:
+			{
+				char addr[ADDR_LEN];
+				if(pressed & (INPUT_LEFT | INPUT_RIGHT))
+					edit_pos = addr_edit_move(edit_pos, (pressed & INPUT_RIGHT) ? 1 : -1);
+				if(pressed & (INPUT_UP | INPUT_DOWN))
+					addr_edit_change(edit, edit_pos, (pressed & INPUT_UP) ? 1 : -1);
+				if(pressed & (INPUT_UP | INPUT_DOWN | INPUT_LEFT | INPUT_RIGHT))
+					notice_line[0] = '\0';
+				if(pressed & INPUT_SQUARE)
+				{
+					char list[MANUAL_MAX][ADDR_LEN];
+					int n = manual_list(list);
+					if(n)
+						addr_to_edit(list[saved_next++ % n], edit);
+				}
+				if(pressed & INPUT_TRIANGLE)
+				{
+					bool ok = addr_from_edit(edit, addr) && manual_remove(addr);
+					if(ok)
+						logf_("menu: removed %s", addr);
+					snprintf(notice_line, sizeof(notice_line), "%s", ok ? "Removed." : "This address is not in the list.");
+				}
+				if(pressed & INPUT_CROSS)
+				{
+					if(!addr_from_edit(edit, addr))
+						snprintf(notice_line, sizeof(notice_line), "This is not the address of a console.");
+					else if(!strcmp(addr, g_own_ip))
+						snprintf(notice_line, sizeof(notice_line), "This is the address of this PS4.");
+					else if(!manual_add(addr))
+						snprintf(notice_line, sizeof(notice_line), "Could not save it: %d addresses at most.", MANUAL_MAX);
+					else
+					{
+						logf_("menu: added %s", addr);
+						last_srch = 0; // ask it now
+						snprintf(notice_head, sizeof(notice_head), "Added %s", addr);
+						notice_line[0] = '\0';
+						app = APP_MENU;
+					}
+				}
+				if(pressed & INPUT_CIRCLE)
+				{
+					notice_line[0] = '\0';
+					app = APP_MENU;
+				}
+				break;
+			}
 			case APP_LINK:
 				if(frame % 60 == 0 && now_target)
 					regist_poll(&g_chiaki_log, now_target->addr, now_target->name, now_target->target);
@@ -579,8 +672,7 @@ int main(void)
 			{
 				snprintf(ws.ps5_name, sizeof(ws.ps5_name), "%s", wh->name);
 				snprintf(ws.ps5_addr, sizeof(ws.ps5_addr), "%s", wh->addr);
-				for(int k = 0; k < nlinked_cache; k++)
-					ws.ps5_linked |= !strcmp(linked_cache[k].addr, wh->addr);
+				ws.ps5_linked = linked_key(linked_cache, nlinked_cache, wh) != NULL;
 			}
 			ws.regist = regist_state();
 			ws.streaming = app == APP_STREAM;
@@ -599,9 +691,9 @@ int main(void)
 			for(int i = 0; i < model.n; i++)
 			{
 				snprintf(model.console[i].name, sizeof(model.console[i].name), "%s", hosts[i].name);
-				snprintf(model.console[i].line, sizeof(model.console[i].line), "%s  /  %s  /  %s", hosts[i].type,
+				snprintf(model.console[i].line, sizeof(model.console[i].line), "%s  /  %s  /  %s  /  %s", hosts[i].type,
 					!strcmp(hosts[i].state, "ready") ? "On" : !strcmp(hosts[i].state, "standby") ? "Rest mode" : hosts[i].state,
-					is_linked[i] ? "Linked" : "Not linked");
+					key[i] ? "Linked" : "Not linked", hosts[i].addr);
 			}
 			for(int k = 0; k < nronly && model.n < MENU_MAX_CONSOLES; k++)
 			{
@@ -613,26 +705,61 @@ int main(void)
 			{
 				bool seen = false;
 				for(int i = 0; i < count; i++)
-					seen |= !strcmp(hosts[i].addr, linked_cache[k].addr);
+					seen |= !strcmp(hosts[i].addr, linked_cache[k].addr) || (key[i] && !strcmp(key[i], linked_cache[k].addr));
 				for(int r = 0; r < nronly; r++)
 					seen |= !strcmp(ronly[r].name, linked_cache[k].name); // listed: over the internet
 				if(!seen)
 				{
 					MenuConsole *mc = &model.missing[model.nmissing++];
 					snprintf(mc->name, sizeof(mc->name), "%s", linked_cache[k].name[0] ? linked_cache[k].name : linked_cache[k].addr);
-					snprintf(mc->line, sizeof(mc->line), "linked, not on this network (%s)", linked_cache[k].addr);
+					snprintf(mc->line, sizeof(mc->line), "linked, does not answer (%s)", linked_cache[k].addr);
+				}
+			}
+			static char manual[MANUAL_MAX][ADDR_LEN];
+			static int nmanual;
+			if(frame % 30 == 0)
+				nmanual = manual_list(manual);
+			for(int k = 0; k < nmanual && model.nmissing < MENU_MAX_CONSOLES; k++)
+			{
+				bool seen = false;
+				for(int i = 0; i < count; i++)
+					seen |= !strcmp(hosts[i].addr, manual[k]);
+				for(int i = 0; i < nlinked_cache; i++)
+					seen |= !strcmp(linked_cache[i].addr, manual[k]); // listed above
+				if(!seen)
+				{
+					MenuConsole *mc = &model.missing[model.nmissing++];
+					snprintf(mc->name, sizeof(mc->name), "%s", manual[k]);
+					snprintf(mc->line, sizeof(mc->line), "added by hand, does not answer");
 				}
 			}
 			if(sel < count)
-				snprintf(model.cross, sizeof(model.cross), "%s", !is_linked[sel] ? "Link"
+				snprintf(model.cross, sizeof(model.cross), "%s", !key[sel] ? "Link"
 					: !strcmp(hosts[sel].state, "ready") ? "Connect" : "Wake up and connect");
 			else if(sel < total)
 				snprintf(model.cross, sizeof(model.cross), "%s", psn_ready ? "Connect over the internet" : "Sign in to PSN");
 			snprintf(model.quality, sizeof(model.quality), "%s", stream_quality_name(stream_quality()));
 			if(sel < count && !psn_ready)
-				snprintf(model.square, sizeof(model.square), "Set up internet play");
+				snprintf(model.psn, sizeof(model.psn), "Set up internet play");
 			else if(sel < count && lan_psn[sel] >= 0)
-				snprintf(model.square, sizeof(model.square), "Over the internet");
+				snprintf(model.psn, sizeof(model.psn), "Over the internet");
+		}
+		else if(app == APP_ADD)
+		{
+			model.screen = MENU_ADD;
+			// the address is the title: the only text big enough to read from the sofa
+			snprintf(model.title, sizeof(model.title), "%.*s[%c]%s", edit_pos, edit, edit[edit_pos], edit + edit_pos + 1);
+			int l = 0;
+			snprintf(model.lines[l++], 160, "Add a console: the IP address of the PS5 or PS4. It can be on another network.");
+			snprintf(model.lines[l++], 160, "{left}{right} choose a digit, {up}{down} change it.");
+			snprintf(model.lines[l++], 160, " ");
+			snprintf(model.lines[l++], 160, "%s", notice_line[0] ? notice_line : " ");
+			char list[MANUAL_MAX][ADDR_LEN], saved[160] = "";
+			int n = manual_list(list);
+			for(int i = 0; i < n; i++)
+				snprintf(saved + strlen(saved), sizeof(saved) - strlen(saved), "%s%s", i ? ", " : "Saved: ", list[i]);
+			if(n)
+				snprintf(model.lines[l++], 160, "%s", saved);
 		}
 		else if(app == APP_LINK)
 		{

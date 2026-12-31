@@ -16,6 +16,7 @@ extern "C" {
 typedef enum
 {
 	MENU_LIST, // the consoles on the network
+	MENU_ADD,  // the address of a console added by hand
 	MENU_LINK, // link one: the steps and the phone page's QR code
 	MENU_BUSY, // waking / connecting
 } MenuScreen;
@@ -35,8 +36,8 @@ typedef struct
 	MenuConsole missing[MENU_MAX_CONSOLES];
 	char notice_head[64], notice_line[128]; // top right
 	char cross[32];                          // the ✕ action of the selected console: "Connect", "Link"
-	char square[32];
-	char quality[32];                        // 06.16: "720p 30 fps", changed with ← →                         // 06.11: the □ action ("Connect over the internet"), "" for none
+	char psn[32];                            // 06.11: the R1 action ("Connect over the internet"), "" for none
+	char quality[32];                        // 06.16: "720p 30 fps", changed with ← →
 	char title[64];
 	char lines[8][160]; // MENU_LINK / MENU_BUSY text
 	char url[64];       // MENU_LINK: the phone page

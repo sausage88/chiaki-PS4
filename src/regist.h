@@ -38,6 +38,7 @@ typedef struct
 {
 	char addr[64];
 	char name[64];
+	char mac[13]; // lower case hex, "" if unknown
 	int target;
 } RegHost;
 int regist_list(RegHost *out, int max);
